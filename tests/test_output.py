@@ -201,12 +201,13 @@ class OutputTests(unittest.TestCase):
     def test_env_has_socket(self):
         r, o = self.make(env={"XDG_RUNTIME_DIR": "/run/user/7"})
         o.deliver("hi", "auto-type")
-        self.assertEqual(r.calls[0][1]["env"]["YDOTOOL_SOCKET"], "/run/user/7/.ydotool_socket")
+        self.assertEqual(r.calls[0][1]["env"]["YDOTOOL_SOCKET"], "/run/user/7/vtt-ydotool.sock")
 
-    def test_env_keeps_existing_socket(self):
-        r, o = self.make(env={"YDOTOOL_SOCKET": "/x/s"})
+    def test_env_overrides_stray_socket(self):
+        # A YDOTOOL_SOCKET left by another ydotoold must not divert VTT from its own daemon.
+        r, o = self.make(env={"YDOTOOL_SOCKET": "/x/s", "XDG_RUNTIME_DIR": "/run/user/7"})
         o.deliver("hi", "auto-type")
-        self.assertEqual(r.calls[0][1]["env"]["YDOTOOL_SOCKET"], "/x/s")
+        self.assertEqual(r.calls[0][1]["env"]["YDOTOOL_SOCKET"], "/run/user/7/vtt-ydotool.sock")
 
     def test_success_clears_last_error(self):
         r, o = self.make({"ydotool": 1})

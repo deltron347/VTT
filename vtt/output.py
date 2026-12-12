@@ -57,7 +57,7 @@ class Output:
     def __init__(self, runner=subprocess.run, env=None):
         self._run = runner
         self._env = dict(os.environ) if env is None else dict(env)
-        self._env.setdefault("YDOTOOL_SOCKET", paths.ydotool_socket(self._env))
+        self._env["YDOTOOL_SOCKET"] = paths.ydotool_socket(self._env)  # always VTT's own daemon
         self.last_error: str | None = None
         self._interrupt = threading.Event()
 

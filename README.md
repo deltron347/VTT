@@ -41,7 +41,7 @@ Tray icon states: idle, recording (red), transcribing (busy), error. Left-click 
 ## Permissions explained
 
 - The `input` group lets VTT read keyboard events through evdev to see the push-to-talk key, and open `/dev/uinput` for ydotool. VTT never grabs a keyboard: your keys keep working normally everywhere.
-- Wayland does not let apps inject keystrokes into other windows. `ydotoold` does it at the kernel level through `/dev/uinput`, so VTT runs its own user service (`vtt-ydotoold`) with a socket at `$XDG_RUNTIME_DIR/.ydotool_socket`. A system `ydotoold`, if the package provides one, is left alone.
+- Wayland does not let apps inject keystrokes into other windows. `ydotoold` does it at the kernel level through `/dev/uinput`, so VTT runs its own user service (`vtt-ydotoold`) with its own socket at `$XDG_RUNTIME_DIR/vtt-ydotool.sock`, so it never collides with the `ydotool.service` that Ubuntu's package enables globally (which uses `$XDG_RUNTIME_DIR/.ydotool_socket`). You can mask that one if you do not use it: `systemctl --user mask ydotool.service`.
 
 ## Troubleshooting
 
@@ -51,8 +51,8 @@ No audio:
 
 ydotool socket:
 - `systemctl --user status vtt-ydotoold`
-- `ls $XDG_RUNTIME_DIR/.ydotool_socket`
-- If you use another socket, set `YDOTOOL_SOCKET` to its path.
+- `ls $XDG_RUNTIME_DIR/vtt-ydotool.sock`
+- VTT always uses its own socket and ignores a `YDOTOOL_SOCKET` set for another daemon.
 - If the service failed right after install, reboot once (or log out, wait 15 seconds, and log back in), then check again.
 - If `systemctl --user status vtt-ydotoold` still shows failed, run `systemctl --user restart vtt-ydotoold`.
 - Check with `id` that `input` is listed.

@@ -38,7 +38,7 @@ class ScriptFilesTest(unittest.TestCase):
 
     def test_service_unit(self):
         text = (ROOT / "packaging" / "vtt-ydotoold.service").read_text()
-        self.assertIn("--socket-path=%t/.ydotool_socket", text)
+        self.assertIn("--socket-path=%t/vtt-ydotool.sock", text)
         self.assertIn("--socket-own=%U:%G", text)
         self.assertIn("Restart=on-failure", text)
         self.assertIn("RestartSec=2", text)
@@ -84,7 +84,8 @@ class DryRunTest(unittest.TestCase):
             r = run_script(INSTALL, "--dry-run", home=home)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn(APT, r.stdout)
-            self.assertIn("usermod -aG input", r.stdout)
+            # Either the step is planned or the machine already has it (installed before).
+            self.assertTrue("usermod -aG input" in r.stdout or "is in the input group" in r.stdout)
             self.assertIn("80-vtt-uinput.rules", r.stdout)
             self.assertIn(REBOOT, r.stdout)
             self.assertEqual(list(Path(home).rglob("*")), [])

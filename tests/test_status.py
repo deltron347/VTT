@@ -39,7 +39,7 @@ class StatusTests(unittest.TestCase):
         seen = []
         res = self.run_check(exists=lambda p: seen.append(p) or False,
                              access=lambda p, m: False)
-        self.assertEqual(seen, ["/r/.ydotool_socket"])
+        self.assertEqual(seen, ["/r/vtt-ydotool.sock"])
         self.assertFalse(res["ydotoold socket"].ok)
         self.assertFalse(res["/dev/uinput writable"].ok)
 

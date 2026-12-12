@@ -30,4 +30,4 @@ def autostart_dir(env: Mapping[str, str] = os.environ) -> Path:
 
 def ydotool_socket(env: Mapping[str, str] = os.environ) -> str:
     rt = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    return f"{rt}/.ydotool_socket"
+    return f"{rt}/vtt-ydotool.sock"  # own name: never shares the distro ydotoold's socket

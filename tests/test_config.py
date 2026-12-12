@@ -13,14 +13,14 @@ class PathsTest(unittest.TestCase):
         self.assertEqual(paths.config_dir(env), Path("/c/vtt"))
         self.assertEqual(paths.state_dir(env), Path("/s/vtt"))
         self.assertEqual(paths.autostart_dir(env), Path("/c/autostart"))
-        self.assertEqual(paths.ydotool_socket(env), "/r/.ydotool_socket")
+        self.assertEqual(paths.ydotool_socket(env), "/r/vtt-ydotool.sock")
 
     def test_home_fallback(self):
         env = {"HOME": "/h"}
         self.assertEqual(paths.config_dir(env), Path("/h/.config/vtt"))
         self.assertEqual(paths.state_dir(env), Path("/h/.local/state/vtt"))
         self.assertEqual(paths.autostart_dir(env), Path("/h/.config/autostart"))
-        self.assertTrue(paths.ydotool_socket(env).endswith("/.ydotool_socket"))
+        self.assertTrue(paths.ydotool_socket(env).endswith("/vtt-ydotool.sock"))
         self.assertTrue(paths.ydotool_socket(env).startswith("/run/user/"))
 
 
