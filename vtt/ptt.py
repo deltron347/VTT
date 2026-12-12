@@ -3,6 +3,7 @@
 START = "start"
 STOP = "stop"
 CANCEL = "cancel"
+RELEASE = "release"  # key released after a length-capped STOP
 
 _IDLE, _RECORDING, _CAPPED = "idle", "recording", "capped"
 
@@ -15,6 +16,11 @@ class PTT:
         self._state = _IDLE
         self._t0 = 0.0
 
+    @property
+    def capped(self) -> bool:
+        """True after the length cap stopped a take while the key is still held."""
+        return self._state == _CAPPED
+
     def press(self, t: float):
         if self._state != _IDLE or self.paused:
             return None
@@ -25,7 +31,7 @@ class PTT:
     def release(self, t: float):
         if self._state == _CAPPED:
             self._state = _IDLE
-            return None
+            return RELEASE
         if self._state != _RECORDING:
             return None
         self._state = _IDLE

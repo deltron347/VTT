@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 IDLE, RECORDING, TRANSCRIBING, ERROR = "idle", "recording", "transcribing", "error"
 NOTIFY_TIMEOUT = 10
 PORTAUDIO_MISSING = "PortAudio missing: run scripts/install.sh"
+_DEFERRED = "deferred"  # internal delivery outcome: the PTT key was down, hold the text again
 
 
 def portaudio_problem(importer=None) -> Optional[str]:
@@ -39,7 +40,7 @@ class Controller(QObject):
     download_progress = Signal(int, int)
     download_finished = Signal(str, bool, str)  # name, ok, error text
     ptt_requested = Signal(str)
-    delivered = Signal(str)  # typed | clipboard | failed | empty
+    delivered = Signal(str)  # typed | clipboard | interrupted | failed | empty
     paused_changed = Signal(bool)
     config_changed = Signal()
     key_captured = Signal(str)
@@ -76,6 +77,10 @@ class Controller(QObject):
         self._spawn = spawn or (lambda fn: threading.Thread(target=fn, daemon=True).start())
         self._portaudio_check = portaudio_check or portaudio_problem
         self._held = []  # finished texts waiting for the PTT key to be released
+        # Set while the PTT key is physically down (START until STOP/CANCEL, or after a
+        # length-capped STOP until RELEASE). Read by the output thread before it types.
+        self._key_down = threading.Event()
+        self._delivering = 0  # deliveries submitted to the output thread and not yet done
         self.history_path = self.state_dir / "accuracy_history.jsonl"
         self.ptt = ptt.PTT(max_seconds=float(self.cfg.max_seconds))
         self.ptt.paused = self.cfg.paused
@@ -156,15 +161,31 @@ class Controller(QObject):
             self._stop()
         elif action == ptt.CANCEL:
             self._cancel()
+        elif action == ptt.RELEASE:
+            self._release()
+
+    def _key_released(self) -> None:
+        self._key_down.clear()
+        self._flush_held()
 
     def _start(self) -> None:
+        self._key_down.set()
+        if self._delivering:
+            # Typing under the held PTT key would turn letters into Ctrl+letter shortcuts.
+            try:
+                self.output.interrupt()
+            except Exception:
+                log.exception("interrupt failed")
         if self.cfg.paused or self._recorder is not None:
             return
         try:
             rec = self.recorder_factory(self.cfg.input_device, self.on_level)
             rec.max_seconds = self.cfg.max_seconds
             self.about_to_record.emit()
-            self._beep("start")  # before the stream opens, so the beep is not recorded
+            # The 80 ms beep starts first and may still be playing when the stream opens, so
+            # it can be recorded; it is a tone, not speech, and the VAD filter
+            # (vad_filter=True in the engine) drops it before transcription.
+            self._beep("start")
             rec.start()
         except Exception as e:
             self._error(f"Microphone unavailable: {e}")
@@ -183,17 +204,29 @@ class Controller(QObject):
             self._error(f"Microphone unavailable: {e}")
             return None
 
+    def _release(self) -> None:
+        """The key went up after a length-capped STOP: held results may now be typed."""
+        self._key_released()
+
     def _cancel(self) -> None:
         if self._recorder is None:
+            self._key_released()
             return
         self._take_audio()
         if self.state != ERROR:
             log.info("recording cancelled")
             self._set_state(IDLE if self._pending == 0 else TRANSCRIBING)
-        self._flush_held()
+        self._key_released()
 
     def _stop(self) -> None:
+        if self.ptt.capped:
+            # The length cap stopped the take but the key is still held: hold every result
+            # until RELEASE.
+            self._key_down.set()
+        else:
+            self._key_down.clear()
         if self._recorder is None:
+            self._flush_held()
             return
         audio = self._take_audio()
         self._flush_held()
@@ -231,8 +264,8 @@ class Controller(QObject):
                 sink(result, audio)
             except Exception:
                 log.exception("accuracy sink failed")
-        elif self._recorder is not None:
-            # The PTT key is held again: typing now would turn letters into Ctrl+letter shortcuts.
+        elif self._recorder is not None or self._key_down.is_set():
+            # The PTT key is held: typing now would turn letters into Ctrl+letter shortcuts.
             self._held.append(text)
         else:
             self._deliver(text)
@@ -240,6 +273,8 @@ class Controller(QObject):
             self._set_state(IDLE)
 
     def _flush_held(self) -> None:
+        if self._key_down.is_set():
+            return
         held, self._held = self._held, []
         for text in held:
             self._deliver(text)
@@ -247,17 +282,26 @@ class Controller(QObject):
     def _deliver(self, text: str) -> None:
         mode = self.cfg.output_mode
         output = self.output
+        key_down = self._key_down
 
         def job():
+            if key_down.is_set():
+                return _DEFERRED, None  # queued behind a delivery the key interrupted
             outcome = output.deliver(text, mode)
             return outcome, output.last_error
-        self.output_worker.submit(job, self._post(self._delivered_done))
+        self._delivering += 1
+        self.output_worker.submit(job, self._post(lambda r: self._delivered_done(r, text)))
 
-    def _delivered_done(self, r) -> None:
+    def _delivered_done(self, r, text: str = "") -> None:
+        self._delivering -= 1
         if isinstance(r, Exception):
             outcome, err = "failed", str(r)
         else:
             outcome, err = r
+        if outcome == _DEFERRED:
+            self._held.append(text)
+            self._flush_held()  # no-op while the key is down
+            return
         log.info("delivery: %s", outcome)
         self.last_delivery_error = err
         if outcome == "failed":

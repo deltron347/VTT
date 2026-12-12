@@ -84,6 +84,11 @@ class FakeOutput:
     def __init__(self):
         self.calls = []
         self.last_error = None
+        self.interrupts = 0
+
+    def interrupt(self):
+        self.interrupts += 1
+        return True
 
     def deliver(self, text, mode):
         self.calls.append((text, mode))
@@ -253,6 +258,76 @@ class ControllerTest(unittest.TestCase):
         self.c.on_ptt("cancel")
         self.assertEqual(self.output.calls, [("hello", "auto-type")])
         self.assertEqual(self.states[-1], "idle")
+
+    def test_capped_stop_holds_result_until_release(self):
+        w = DeferredWorker()
+        self.make(worker=w)
+        self.c.ptt.max_seconds = 1.0
+        self.assertEqual(self.c.ptt.press(0.0), "start")
+        self.c.on_ptt("start")
+        self.assertEqual(self.c.ptt.tick(1.0), "stop")
+        self.c.on_ptt("stop")  # the length cap: the key is still held
+        w.run_all()
+        self.assertEqual(self.output.calls, [])  # typing now would become Ctrl+letter
+        self.assertEqual(self.states[-1], "idle")
+        self.assertEqual(self.c.ptt.release(2.0), "release")
+        self.c.on_ptt("release")
+        self.assertEqual(self.output.calls, [("hello", "auto-type")])
+
+    def test_capped_stop_keeps_earlier_held_result(self):
+        w = DeferredWorker()
+        self.make(worker=w)
+        self.c.on_ptt("start")
+        self.c.on_ptt("stop")
+        self.c.ptt.max_seconds = 1.0
+        self.c.ptt.press(0.0)
+        self.c.on_ptt("start")
+        w.run_all()  # first result arrives while recording: held
+        self.c.ptt.tick(1.0)
+        self.c.on_ptt("stop")
+        self.assertEqual(self.output.calls, [])
+        w.run_all()
+        self.assertEqual(self.output.calls, [])
+        self.c.ptt.release(2.0)
+        self.c.on_ptt("release")
+        self.assertEqual(len(self.output.calls), 2)
+
+    def test_release_without_held_results_is_harmless(self):
+        self.c.on_ptt("release")
+        self.assertEqual(self.output.calls, [])
+        self.assertEqual(self.states, [])
+
+    def test_start_while_delivering_interrupts_typing(self):
+        ow = DeferredWorker()
+        self.make(output_worker=ow)
+        self.c.on_ptt("start")
+        self.c.on_ptt("stop")  # delivery submitted, not finished
+        self.c.on_ptt("start")
+        self.assertEqual(self.output.interrupts, 1)
+
+    def test_start_without_delivery_does_not_interrupt(self):
+        self.c.on_ptt("start")
+        self.c.on_ptt("stop")  # delivered synchronously
+        self.c.on_ptt("start")
+        self.assertEqual(self.output.interrupts, 0)
+
+    def test_queued_delivery_waits_while_key_is_down(self):
+        ow = DeferredWorker()
+        self.make(output_worker=ow)
+        outcomes = []
+        self.c.delivered.connect(outcomes.append)
+        self.c.on_ptt("start")
+        self.c.on_ptt("stop")
+        self.c.on_ptt("start")  # key down before the queued delivery runs
+        ow.run_all()
+        self.assertEqual(self.output.calls, [])
+        self.assertEqual(outcomes, [])
+        self.c.on_ptt("cancel")
+        ow.run_all()
+        self.assertEqual(self.output.calls, [("hello", "auto-type")])
+        self.assertEqual(outcomes, ["typed"])
+        self.c.on_ptt("start")
+        self.assertEqual(self.output.interrupts, 1)  # nothing in flight any more
 
     def test_delivery_and_notify_run_on_output_worker(self):
         ow = DeferredWorker()

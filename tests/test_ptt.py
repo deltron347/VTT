@@ -1,6 +1,6 @@
 import unittest
 
-from vtt.ptt import PTT, START, STOP, CANCEL
+from vtt.ptt import PTT, START, STOP, CANCEL, RELEASE
 
 
 class PTTTest(unittest.TestCase):
@@ -31,8 +31,17 @@ class PTTTest(unittest.TestCase):
         self.assertIsNone(p.tick(299.9))
         self.assertEqual(p.tick(300.0), STOP)
         self.assertIsNone(p.tick(300.5))
-        self.assertIsNone(p.release(301.0))
+        self.assertTrue(p.capped)
+        self.assertEqual(p.release(301.0), RELEASE)
+        self.assertFalse(p.capped)
+        self.assertIsNone(p.release(301.5))
         self.assertEqual(p.press(302.0), START)
+
+    def test_capped_false_while_recording(self):
+        p = PTT()
+        self.assertFalse(p.capped)
+        p.press(0.0)
+        self.assertFalse(p.capped)
 
     def test_release_idle(self):
         self.assertIsNone(PTT().release(0.0))

@@ -23,6 +23,16 @@ class HotkeyTest(unittest.TestCase):
         h.process_event(c, 0, 1.0)
         self.assertEqual(acts, ["start", "stop"])
 
+    def test_release_after_cap_dispatched(self):
+        acts = []
+        h = HotkeyListener("KEY_RIGHTCTRL", acts.append, PTT(max_seconds=1.0),
+                           list_devices=lambda: [], open_device=lambda p: None)
+        c = ecodes.KEY_RIGHTCTRL
+        h.process_event(c, 1, 0.0)
+        h._dispatch(h._ptt.tick(1.0))
+        h.process_event(c, 0, 2.0)
+        self.assertEqual(acts, ["start", "stop", "release"])
+
     def test_other_keys_ignored(self):
         acts = []
         h = make(acts)
