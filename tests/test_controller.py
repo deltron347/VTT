@@ -348,12 +348,14 @@ class ControllerTest(unittest.TestCase):
         self.c.on_ptt("start")
         self.assertFalse(self.c._key_down.is_set())
 
-    def test_key_down_cleared_when_microphone_fails(self):
+    def test_key_down_held_after_microphone_fails_until_release(self):
         def broken(device, on_level):
             raise OSError("no mic")
         self.make(recorder_factory=broken)
         self.c.on_ptt("start")
         self.assertEqual(self.states, ["error"])
+        self.assertTrue(self.c._key_down.is_set())  # the key is still physically held
+        self.c.on_ptt("stop")  # the release
         self.assertFalse(self.c._key_down.is_set())
 
     def test_deferred_texts_go_before_later_held_texts(self):

@@ -200,7 +200,10 @@ class Controller(QObject):
             self._beep("start")
             rec.start()
         except Exception as e:
-            self._key_down.clear()
+            # A hotkey START that failed still has the key held: its release (STOP/CANCEL
+            # with no recorder) clears the flag and flushes held results.
+            if not hotkey:
+                self._key_down.clear()
             self._error(f"Microphone unavailable: {e}")
             return
         self._recorder = rec
