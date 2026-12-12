@@ -9,6 +9,8 @@ from vtt import audio, sounds
 
 
 class FakeStream:
+    start_exc = None
+
     def __init__(self, **kw):
         self.kw = kw
         self.started = False
@@ -16,6 +18,8 @@ class FakeStream:
         self.closed = False
 
     def start(self):
+        if self.start_exc is not None:
+            raise self.start_exc
         self.started = True
 
     def stop(self):
@@ -118,8 +122,9 @@ class InputDevicesTest(unittest.TestCase):
         ])
         res = audio.input_devices(sd=sd)
         self.assertEqual(res[0], ("", "System default (PipeWire)"))
-        self.assertEqual(res[1][0], "pipewire")
-        self.assertEqual(res[2], ("hw:0", "hw:0 (ALSA)"))
+        # sounddevice matches "name, host API" exactly; a bare name can be ambiguous
+        self.assertEqual(res[1][0], "pipewire, ALSA")
+        self.assertEqual(res[2], ("hw:0, ALSA", "hw:0 (ALSA)"))
         self.assertEqual(len(res), 3)
 
     def test_error(self):
@@ -146,6 +151,22 @@ class RecorderTest(unittest.TestCase):
         self.assertEqual(out.shape, (200,))
         self.assertEqual(len(levels), 2)
         self.assertTrue(sd.streams[0].stopped and sd.streams[0].closed)
+
+    def test_start_failure_closes_stream(self):
+        sd = FakeSD()
+        r = audio.Recorder(sd=sd)
+        FakeStream.start_exc = OSError("device busy")
+        try:
+            with self.assertRaises(OSError):
+                r.start()
+        finally:
+            FakeStream.start_exc = None
+        self.assertTrue(sd.streams[0].closed)
+        self.assertIsNone(r._stream)
+        self.assertFalse(r.running)
+        r.start()  # a later start opens a fresh stream
+        self.assertTrue(r.running)
+        self.assertEqual(len(sd.streams), 2)
 
     def test_default_device_none(self):
         sd = FakeSD()

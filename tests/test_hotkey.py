@@ -95,13 +95,15 @@ class HotkeyTest(unittest.TestCase):
 
 
 class FakeDev:
-    def __init__(self, caps_exc=None, events=None):
+    def __init__(self, caps_exc=None, events=None, keyboard=True, read_exc=None):
         self.r, self.w = os.pipe()
         os.write(self.w, b"x")
         self.fd = self.r
         self.caps_exc = caps_exc
         self.events = events or []
         self.closed = False
+        self.keyboard = keyboard
+        self.read_exc = read_exc
 
     def fileno(self):
         return self.r
@@ -109,9 +111,13 @@ class FakeDev:
     def capabilities(self):
         if self.caps_exc:
             raise self.caps_exc
+        if not self.keyboard:
+            return {ecodes.EV_KEY: [ecodes.BTN_LEFT]}
         return {ecodes.EV_KEY: [ecodes.KEY_A, ecodes.KEY_SPACE]}
 
     def read(self):
+        if self.read_exc is not None:
+            raise self.read_exc
         if self.events:
             return [self.events.pop(0)]
         raise OSError("unplugged")
@@ -150,6 +156,43 @@ class DeviceHandlingTest(unittest.TestCase):
         h._poll()  # read raises OSError -> dropped -> release
         self.assertEqual(acts, ["start", "stop"])
         self.assertTrue(dev.closed)
+
+    def test_unexpected_read_error_drops_device(self):
+        ev = types.SimpleNamespace(type=ecodes.EV_KEY,
+                                   code=ecodes.KEY_RIGHTCTRL, value=1)
+        dev = FakeDev(events=[ev])
+        acts = []
+        t = [0.0]
+        h = HotkeyListener("KEY_RIGHTCTRL", acts.append, PTT(),
+                           clock=lambda: t[0], list_devices=lambda: ["p"],
+                           open_device=lambda p: dev)
+        h._scan()
+        h._poll()
+        dev.read_exc = RuntimeError("driver bug")
+        t[0] = 1.0
+        with self.assertLogs("vtt.hotkey", level="ERROR"):
+            h._poll()  # must not raise: the listener thread never dies
+        self.assertEqual(h._devices, {})
+        self.assertTrue(dev.closed)
+        self.assertEqual(acts, ["start", "stop"])
+
+    def test_non_keyboard_not_reopened_until_it_disappears(self):
+        opened = []
+        paths = ["mouse"]
+
+        def open_device(p):
+            opened.append(p)
+            return FakeDev(keyboard=False)
+        h = HotkeyListener("KEY_RIGHTCTRL", lambda a: None, PTT(),
+                           list_devices=lambda: list(paths), open_device=open_device)
+        h._scan()
+        h._scan()
+        self.assertEqual(opened, ["mouse"])
+        paths.clear()
+        h._scan()  # gone: forgotten
+        paths.append("mouse")
+        h._scan()
+        self.assertEqual(opened, ["mouse", "mouse"])
 
     def test_unplug_short_hold_cancels(self):
         ev = types.SimpleNamespace(type=ecodes.EV_KEY,

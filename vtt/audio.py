@@ -58,6 +58,8 @@ def _sd(sd=None):
 
 
 def input_devices(sd=None) -> list[tuple[str, str]]:
+    """(id, label) pairs. The id is "name, host API", which sounddevice matches exactly
+    (a bare name can match several devices); "" means the system default."""
     default = [DEFAULT_DEVICE]
     try:
         sd = _sd(sd)
@@ -72,7 +74,8 @@ def input_devices(sd=None) -> list[tuple[str, str]]:
             name = d["name"]
             pref = (api in ("PulseAudio", "PipeWire")
                     or "pipewire" in name.lower() or "pulse" in name.lower())
-            found.append((not pref, (name, f"{name} ({api})")))
+            dev_id = f"{name}, {api}" if api != "?" else name
+            found.append((not pref, (dev_id, f"{name} ({api})")))
         found.sort(key=lambda x: x[0])
         return default + [e for _, e in found]
     except Exception:
@@ -114,7 +117,15 @@ class Recorder:
         self._stream = sd.InputStream(
             samplerate=self.samplerate, channels=1, dtype="float32",
             device=self.device or None, callback=self._callback)
-        self._stream.start()
+        try:
+            self._stream.start()
+        except BaseException:
+            stream, self._stream = self._stream, None
+            try:
+                stream.close()
+            except Exception:
+                pass
+            raise
         self.running = True
 
     def stop(self) -> np.ndarray:

@@ -8,7 +8,7 @@ _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 
 def normalize(text: str) -> list[str]:
     """Lowercase and split into words, dropping punctuation (keeps inner apostrophes)."""
-    return _WORD.findall(text.lower())
+    return _WORD.findall(text.replace("\u2019", "'").lower())
 
 
 def _edit_distance(a: list[str], b: list[str]) -> int:

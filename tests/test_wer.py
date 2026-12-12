@@ -11,6 +11,10 @@ class NormalizeTests(unittest.TestCase):
             ["hello", "world", "it's", "fine"],
         )
 
+    def test_curly_apostrophe_equals_straight(self):
+        self.assertEqual(normalize("it’s"), normalize("it's"))
+        self.assertEqual(wer("it's fine", "It’s fine."), 0.0)
+
 
 class WerTests(unittest.TestCase):
     def test_identical_is_zero(self):

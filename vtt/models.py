@@ -32,7 +32,11 @@ def downloaded(names=config.MODELS, cache_dir=None) -> list:
 
 
 def download(name: str, progress: Callable[[int, int], None]) -> str:
-    """Download a model; progress gets cumulative (downloaded_bytes, total_bytes)."""
+    """Download a model; progress gets cumulative (done, total) summed over the byte bars.
+
+    Use only the ratio done/total (show a percentage): huggingface_hub may report the same
+    bytes on more than one bar, so the absolute counts can be double-counted.
+    """
     import huggingface_hub
     from tqdm.auto import tqdm
 

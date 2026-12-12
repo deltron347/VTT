@@ -62,6 +62,7 @@ class HotkeyListener(threading.Thread):
         self._stop_event = threading.Event()
         self._capture: Optional[Callable[[str], None]] = None
         self._devices = {}  # path -> device
+        self._rejected = set()  # paths that are not keyboards: not reopened until they vanish
         self._sel = selectors.DefaultSelector()
         self._capture_lock = threading.Lock()
         self._held_source = None
@@ -120,8 +121,9 @@ class HotkeyListener(threading.Thread):
         except Exception:
             log.exception("device listing failed")
             return
+        self._rejected &= set(paths)
         for path in paths:
-            if path in self._devices:
+            if path in self._devices or path in self._rejected:
                 continue
             try:
                 dev = self._open_device(path)
@@ -135,6 +137,8 @@ class HotkeyListener(threading.Thread):
                 if ok:
                     self._sel.register(dev, selectors.EVENT_READ, path)
                     self._devices[path] = dev
+                else:
+                    self._rejected.add(path)
             except Exception:
                 ok = False
                 log.warning("cannot inspect %s", path, exc_info=True)
@@ -176,6 +180,9 @@ class HotkeyListener(threading.Thread):
                     if ev.type == ecodes.EV_KEY:
                         self.process_event(ev.code, ev.value, self._clock(), path)
             except OSError:
+                self._drop(path, self._clock())
+            except Exception:
+                log.exception("reading %s failed; dropping it", path)
                 self._drop(path, self._clock())
 
     def run(self) -> None:
