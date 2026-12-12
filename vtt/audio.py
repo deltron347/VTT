@@ -82,6 +82,29 @@ def input_devices(sd=None) -> list[tuple[str, str]]:
         return default
 
 
+def resample(x: np.ndarray, src: int, dst: int) -> np.ndarray:
+    """Resample mono float32 audio from src Hz to dst Hz.
+
+    Downsampling low-passes with a windowed-sinc FIR just below the new Nyquist
+    frequency, then interpolates onto the new sample grid. Good enough for speech.
+    """
+    if src == dst:
+        return x
+    n_out = int(round(len(x) * dst / src))
+    if len(x) == 0 or n_out == 0:
+        return np.zeros(0, np.float32)
+    y = x.astype(np.float64, copy=False)
+    if dst < src:
+        taps = 255
+        fc = 0.45 * dst / src  # cutoff in cycles per input sample (0.45 of the new rate)
+        n = np.arange(taps) - (taps - 1) / 2
+        h = 2 * fc * np.sinc(2 * fc * n) * np.blackman(taps)
+        h /= h.sum()
+        y = np.convolve(y, h, mode="same")
+    t = np.arange(n_out) * (src / dst)
+    return np.interp(t, np.arange(len(y)), y).astype(np.float32)
+
+
 class Recorder:
     def __init__(self, device: str = "", samplerate: int = 16000, on_level=None, sd=None):
         self.device = device
@@ -94,11 +117,28 @@ class Recorder:
         self._count = 0
         self._lock = threading.Lock()
         self.running = False
+        self.capture_rate = samplerate  # the rate the device actually opened at
+
+    def _open_rate(self, sd) -> int:
+        """16 kHz when the device accepts it; otherwise the device's own rate.
+
+        PipeWire's JACK and PulseAudio devices only open at the server rate (48 kHz);
+        the audio is then resampled to 16 kHz in stop().
+        """
+        check = getattr(sd, "check_input_settings", None)
+        if check is None:
+            return self.samplerate
+        device = self.device or None
+        try:
+            check(device=device, samplerate=self.samplerate, channels=1, dtype="float32")
+            return self.samplerate
+        except Exception:
+            return int(sd.query_devices(device, "input")["default_samplerate"])
 
     def _callback(self, indata, frames, time_info, status):
         block = indata[:, 0].copy()
         with self._lock:
-            if self.max_seconds is None or self._count < self.max_seconds * self.samplerate:
+            if self.max_seconds is None or self._count < self.max_seconds * self.capture_rate:
                 self._chunks.append(block)
                 self._count += len(block)
         if self.on_level is not None:
@@ -114,8 +154,9 @@ class Recorder:
         with self._lock:
             self._chunks = []
             self._count = 0
+        self.capture_rate = self._open_rate(sd)
         self._stream = sd.InputStream(
-            samplerate=self.samplerate, channels=1, dtype="float32",
+            samplerate=self.capture_rate, channels=1, dtype="float32",
             device=self.device or None, callback=self._callback)
         try:
             self._stream.start()
@@ -140,7 +181,10 @@ class Recorder:
             chunks, self._chunks = self._chunks, []
         if not chunks:
             return np.zeros(0, np.float32)
-        return np.concatenate(chunks).astype(np.float32, copy=False)
+        if self.max_seconds is not None:
+            chunks = [np.concatenate(chunks)[: int(self.max_seconds * self.capture_rate)]]
+        audio = np.concatenate(chunks).astype(np.float32, copy=False)
+        return resample(audio, self.capture_rate, self.samplerate)
 
 
 def play(samples, samplerate: int = 16000, sd=None) -> None:

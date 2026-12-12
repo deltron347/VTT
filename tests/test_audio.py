@@ -30,21 +30,28 @@ class FakeStream:
 
 
 class FakeSD:
-    def __init__(self, devices=None, fail=False):
+    def __init__(self, devices=None, fail=False, native=None):
         self.streams = []
         self.devices = devices
         self.fail = fail
         self.played = []
+        self.native = native  # e.g. 48000: the device only opens at its own rate (JACK, Pulse)
+
+    def check_input_settings(self, device=None, samplerate=None, channels=None, dtype=None):
+        if self.native is not None and samplerate != self.native:
+            raise RuntimeError("Invalid sample rate [PaErrorCode -9997]")
+
+    def query_devices(self, device=None, kind=None):
+        if device is not None or kind is not None:
+            return {"default_samplerate": float(self.native or 16000)}
+        if self.fail:
+            raise RuntimeError("no portaudio")
+        return self.devices
 
     def InputStream(self, **kw):
         s = FakeStream(**kw)
         self.streams.append(s)
         return s
-
-    def query_devices(self):
-        if self.fail:
-            raise RuntimeError("no portaudio")
-        return self.devices
 
     def query_hostapis(self, i=None):
         return {"name": "ALSA"}
@@ -228,3 +235,66 @@ class SoundsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def tone(freq, rate, seconds=1.0):
+    t = np.arange(int(rate * seconds)) / rate
+    return (0.5 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+def rms_db(x):
+    return 20 * np.log10(np.sqrt(np.mean(np.square(x[200:-200]))) + 1e-12)
+
+
+class ResampleTest(unittest.TestCase):
+    def test_same_rate_is_unchanged(self):
+        x = tone(440, 16000)
+        self.assertIs(audio.resample(x, 16000, 16000), x)
+
+    def test_48k_to_16k_keeps_speech_band(self):
+        y = audio.resample(tone(1000, 48000), 48000, 16000)
+        self.assertEqual(y.dtype, np.float32)
+        self.assertEqual(len(y), 16000)
+        self.assertAlmostEqual(rms_db(y), rms_db(tone(1000, 16000)), delta=0.5)
+
+    def test_48k_to_16k_removes_content_above_8k(self):
+        y = audio.resample(tone(12000, 48000), 48000, 16000)
+        self.assertLess(rms_db(y), rms_db(tone(1000, 16000)) - 30)
+
+    def test_44100_to_16k_length(self):
+        self.assertEqual(len(audio.resample(tone(500, 44100), 44100, 16000)), 16000)
+
+    def test_empty(self):
+        self.assertEqual(len(audio.resample(np.zeros(0, np.float32), 48000, 16000)), 0)
+
+
+class NativeRateTest(unittest.TestCase):
+    def test_device_that_rejects_16k_opens_at_its_own_rate_and_returns_16k(self):
+        sd = FakeSD(native=48000)
+        r = audio.Recorder(device="VMic (Clean), JACK Audio Connection Kit", sd=sd)
+        r.start()
+        kw = sd.streams[0].kw
+        self.assertEqual(kw["samplerate"], 48000)
+        blk = tone(1000, 48000, 0.5).reshape(-1, 1)
+        kw["callback"](blk, len(blk), None, None)
+        kw["callback"](blk, len(blk), None, None)
+        out = r.stop()
+        self.assertEqual(out.dtype, np.float32)
+        self.assertEqual(len(out), 16000)  # 1 s at 16 kHz, as the engine expects
+
+    def test_max_seconds_counts_device_rate(self):
+        sd = FakeSD(native=48000)
+        r = audio.Recorder(sd=sd)
+        r.max_seconds = 1
+        r.start()
+        blk = np.zeros((48000, 1), np.float32)
+        cb = sd.streams[0].kw["callback"]
+        cb(blk, 48000, None, None)
+        cb(blk, 48000, None, None)  # beyond the cap: dropped
+        self.assertEqual(len(r.stop()), 16000)
+
+    def test_device_that_accepts_16k_opens_at_16k(self):
+        sd = FakeSD()
+        r = audio.Recorder(sd=sd)
+        r.start()
+        self.assertEqual(sd.streams[0].kw["samplerate"], 16000)
