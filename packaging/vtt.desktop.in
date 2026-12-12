@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=VTT
+GenericName=Speech to text
+Comment=Push-to-talk dictation
+Icon=vtt
+Exec=@EXEC@
+Terminal=false
+Categories=Utility;Accessibility;
+StartupWMClass=vtt

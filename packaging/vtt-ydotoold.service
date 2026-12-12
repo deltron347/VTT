@@ -1,0 +1,9 @@
+[Unit]
+Description=ydotoold for VTT (user socket)
+
+[Service]
+ExecStart=/usr/bin/ydotoold --socket-path=%t/.ydotool_socket --socket-own=%U:%G
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# VTT launcher: runs the app from the repo's own venv.
+set -euo pipefail
+repo="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+cd "$repo"
+exec "$repo/.venv/bin/python" -m vtt "$@"
