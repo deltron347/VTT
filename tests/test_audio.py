@@ -1,0 +1,209 @@
+import sys
+import threading
+import unittest
+from unittest import mock
+
+import numpy as np
+
+from vtt import audio, sounds
+
+
+class FakeStream:
+    def __init__(self, **kw):
+        self.kw = kw
+        self.started = False
+        self.stopped = False
+        self.closed = False
+
+    def start(self):
+        self.started = True
+
+    def stop(self):
+        self.stopped = True
+
+    def close(self):
+        self.closed = True
+
+
+class FakeSD:
+    def __init__(self, devices=None, fail=False):
+        self.streams = []
+        self.devices = devices
+        self.fail = fail
+        self.played = []
+
+    def InputStream(self, **kw):
+        s = FakeStream(**kw)
+        self.streams.append(s)
+        return s
+
+    def query_devices(self):
+        if self.fail:
+            raise RuntimeError("no portaudio")
+        return self.devices
+
+    def query_hostapis(self, i=None):
+        return {"name": "ALSA"}
+
+    def play(self, samples, samplerate=None):
+        self.played.append((samples, samplerate))
+
+
+class LevelsTest(unittest.TestCase):
+    def test_silence(self):
+        self.assertEqual(audio.levels(np.zeros(100, np.float32)), (-100.0, -100.0))
+
+    def test_empty(self):
+        self.assertEqual(audio.levels(np.zeros(0, np.float32)), (-100.0, -100.0))
+
+    def test_square(self):
+        r, p = audio.levels(np.array([1.0, -1.0] * 50, np.float32))
+        self.assertAlmostEqual(r, 0.0, delta=0.01)
+        self.assertAlmostEqual(p, 0.0, delta=0.01)
+
+    def test_sine(self):
+        t = np.arange(16000) / 16000
+        x = (0.5 * np.sin(2 * np.pi * 100 * t)).astype(np.float32)
+        r, p = audio.levels(x)
+        self.assertAlmostEqual(p, -6.02, delta=0.05)
+        self.assertAlmostEqual(r, -9.03, delta=0.05)
+
+
+class PeakHoldTest(unittest.TestCase):
+    def test_hold(self):
+        h = audio.PeakHold()
+        self.assertEqual(h.update(-10, 0), -10)
+        self.assertEqual(h.update(-30, 1.0), -10)
+        self.assertEqual(h.update(-30, 2.0), -30)
+
+
+class QuietTest(unittest.TestCase):
+    def test_quiet(self):
+        q = audio.QuietDetector()
+        r = False
+        for i in range(26):
+            r = q.update(-60, i * 0.1)
+        self.assertTrue(r)
+
+    def test_not_enough_observed(self):
+        q = audio.QuietDetector()
+        self.assertFalse(q.update(-60, 0.0))
+        self.assertFalse(q.update(-60, 1.0))
+
+    def test_loud_blip(self):
+        q = audio.QuietDetector()
+        r = True
+        for i in range(26):
+            r = q.update(-20 if i == 20 else -60, i * 0.1)
+        self.assertFalse(r)
+
+    def test_clip_const(self):
+        self.assertEqual(audio.CLIP_DB, -1.0)
+
+
+class ImportTest(unittest.TestCase):
+    def test_import_without_sounddevice(self):
+        with mock.patch.dict(sys.modules, {"sounddevice": None}):
+            import importlib
+            importlib.reload(audio)
+            importlib.reload(sounds)
+
+
+class InputDevicesTest(unittest.TestCase):
+    def test_filter_sort_label(self):
+        sd = FakeSD([
+            {"name": "hw:0", "max_input_channels": 2, "hostapi": 0},
+            {"name": "out", "max_input_channels": 0, "hostapi": 0},
+            {"name": "pipewire", "max_input_channels": 2, "hostapi": 0},
+        ])
+        res = audio.input_devices(sd=sd)
+        self.assertEqual(res[0], ("", "System default (PipeWire)"))
+        self.assertEqual(res[1][0], "pipewire")
+        self.assertEqual(res[2], ("hw:0", "hw:0 (ALSA)"))
+        self.assertEqual(len(res), 3)
+
+    def test_error(self):
+        self.assertEqual(audio.input_devices(sd=FakeSD(fail=True)),
+                         [("", "System default (PipeWire)")])
+
+
+class RecorderTest(unittest.TestCase):
+    def test_capture(self):
+        sd = FakeSD()
+        levels = []
+        r = audio.Recorder(device="mic", on_level=lambda a, b: levels.append((a, b)), sd=sd)
+        r.start()
+        self.assertTrue(r.running)
+        kw = sd.streams[0].kw
+        self.assertEqual((kw["samplerate"], kw["channels"], kw["dtype"], kw["device"]),
+                         (16000, 1, "float32", "mic"))
+        blk = np.full((100, 1), 0.5, np.float32)
+        kw["callback"](blk, 100, None, None)
+        kw["callback"](blk, 100, None, None)
+        out = r.stop()
+        self.assertFalse(r.running)
+        self.assertEqual(out.dtype, np.float32)
+        self.assertEqual(out.shape, (200,))
+        self.assertEqual(len(levels), 2)
+        self.assertTrue(sd.streams[0].stopped and sd.streams[0].closed)
+
+    def test_default_device_none(self):
+        sd = FakeSD()
+        audio.Recorder(sd=sd).start()
+        self.assertIsNone(sd.streams[0].kw["device"])
+
+    def test_empty(self):
+        r = audio.Recorder(sd=FakeSD())
+        r.start()
+        out = r.stop()
+        self.assertEqual(out.shape, (0,))
+        self.assertEqual(out.dtype, np.float32)
+
+    def test_level_exception_swallowed(self):
+        sd = FakeSD()
+        def boom(a, b):
+            raise ValueError
+        r = audio.Recorder(on_level=boom, sd=sd)
+        r.start()
+        sd.streams[0].kw["callback"](np.ones((10, 1), np.float32), 10, None, None)
+        self.assertEqual(r.stop().shape, (10,))
+
+    def test_max_seconds(self):
+        sd = FakeSD()
+        r = audio.Recorder(sd=sd)
+        r.max_seconds = 0.01  # 160 samples
+        r.start()
+        cb = sd.streams[0].kw["callback"]
+        for _ in range(5):
+            cb(np.ones((100, 1), np.float32), 100, None, None)
+        self.assertLessEqual(r.stop().shape[0], 260)
+        self.assertGreaterEqual(r.stop().shape[0], 0)
+
+    def test_play(self):
+        sd = FakeSD()
+        audio.play(np.zeros(5, np.float32), sd=sd)
+        self.assertEqual(sd.played[0][1], 16000)
+
+
+class SoundsTest(unittest.TestCase):
+    def test_beep(self):
+        b = sounds.beep("start")
+        self.assertEqual(len(b), 1280)
+        self.assertLessEqual(float(np.abs(b).max()), 0.2 + 1e-6)
+        self.assertEqual(b.dtype, np.float32)
+        self.assertEqual(len(sounds.beep("stop")), 1280)
+
+    def test_play_swallows(self):
+        class Bad:
+            def play(self, *a, **k):
+                raise OSError("x")
+        sounds.play("start", sd=Bad())
+        sounds.play("start", sd=FakeSD())
+
+    def test_play_no_portaudio(self):
+        with mock.patch.dict(sys.modules, {"sounddevice": None}):
+            sounds.play("stop")
+
+
+if __name__ == "__main__":
+    unittest.main()
