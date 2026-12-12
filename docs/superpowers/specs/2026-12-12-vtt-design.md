@@ -5,7 +5,7 @@ Status: decided by the owner 2026-12-12 (brainstorming done; decisions final).
 ## Goal
 A standalone tray app for Kubuntu 26.04 (KDE Plasma, Wayland): hold a key, speak, release, and the
 spoken text is typed into whatever text field has focus. Fully local (faster-whisper on CPU).
-Public repo `deltron347/VTT`. No dependency on Journeyforth or MOTOproj.
+Public repo `deltron347/VTT`. No dependency on other projects.
 
 ## Stack
 Python 3 (3.14 on the owner's machine) in its own venv at `.venv/`. PySide6 (GUI, QSystemTrayIcon),
