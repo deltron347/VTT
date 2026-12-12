@@ -48,7 +48,7 @@ class StatusTests(unittest.TestCase):
             raise OSError("PortAudio library not found")
         c = self.run_check(importer=bad)["PortAudio"]
         self.assertFalse(c.ok)
-        self.assertIn("log out and back in", c.fix + status.LOGOUT)
+        self.assertIn("log out and back in", c.fix)
 
     def test_wlcopy_missing(self):
         c = self.run_check(which=lambda n: None if n == "wl-copy" else "/x")["wl-copy installed"]

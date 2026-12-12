@@ -43,14 +43,16 @@ class Output:
 
     def _clipboard(self, text: str, message: str) -> str:
         try:
-            r = self._run(["wl-copy", "--", text], timeout=NOTIFY_TIMEOUT, capture_output=True)
+            r = self._run(["wl-copy", "--", text], timeout=NOTIFY_TIMEOUT, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL)
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
             return "failed"
         if r.returncode != 0:
             return "failed"
         try:
             self._run(["notify-send", "-a", "VTT", "-i", "vtt", "VTT", message],
-                      timeout=NOTIFY_TIMEOUT, capture_output=True)
+                      timeout=NOTIFY_TIMEOUT, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL)
         except Exception:
             pass
         return "clipboard"

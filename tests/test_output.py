@@ -60,6 +60,15 @@ class OutputTests(unittest.TestCase):
         self.assertIn("Copied to clipboard", r.calls[1][0])
         self.assertNotIn("Copied to clipboard (could not type)", r.calls[1][0])
 
+    def test_wlcopy_and_notify_use_devnull_not_capture(self):
+        r, o = self.make({"ydotool": 1})
+        o.deliver("hi", "auto-type")
+        for argv, kw in r.calls[1:]:
+            self.assertNotIn("capture_output", kw, argv)
+            self.assertIs(kw["stdout"], subprocess.DEVNULL, argv)
+            self.assertIs(kw["stderr"], subprocess.DEVNULL, argv)
+            self.assertEqual(kw["timeout"], 10)
+
     def test_empty(self):
         r, o = self.make()
         self.assertEqual(o.deliver("   ", "auto-type"), "empty")
