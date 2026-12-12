@@ -15,12 +15,13 @@ for arg in "$@"; do
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
+if [ "$(id -u)" -eq 0 ]; then echo "Run as your normal user, without sudo; the script calls sudo itself where needed." >&2; exit 1; fi
 
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 USER_NAME="${USER:-$(id -un)}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-PKGS=(ydotool wl-clipboard libportaudio2)
+PKGS=(ydotool wl-clipboard libportaudio2 python3-venv python3-dev build-essential)
 RULE_SRC="$REPO/packaging/80-vtt-uinput.rules"
 RULE_DST=/etc/udev/rules.d/80-vtt-uinput.rules
 MODLOAD=/etc/modules-load.d/vtt-uinput.conf
@@ -129,7 +130,7 @@ elif command -v systemctl >/dev/null 2>&1; then
   if systemctl --user enable --now vtt-ydotoold.service; then
     done_ "vtt-ydotoold.service enabled and started"
   else
-    warn "vtt-ydotoold could not start yet (needs the input group: log out and back in, then it starts by itself)"
+    warn "vtt-ydotoold could not start yet (needs the input group: reboot once, then it starts by itself)"
   fi
 else
   warn "systemctl not found; start ydotoold yourself"
@@ -164,4 +165,4 @@ else
 fi
 
 echo
-echo "Install finished. Log out and back in once so the input group applies."
+echo "Install finished. Reboot once (or log out, wait 15 seconds, and log back in) so the new input group applies to your session and to the ydotoold service."

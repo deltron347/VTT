@@ -15,6 +15,7 @@ for arg in "$@"; do
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
+if [ "$(id -u)" -eq 0 ]; then echo "Run as your normal user, without sudo; the script calls sudo itself where needed." >&2; exit 1; fi
 
 USER_NAME="${USER:-$(id -un)}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"

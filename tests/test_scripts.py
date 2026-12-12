@@ -7,7 +7,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "scripts" / "install.sh"
 UNINSTALL = ROOT / "scripts" / "uninstall.sh"
-APT = "sudo apt-get install -y ydotool wl-clipboard libportaudio2"
+APT = ("sudo apt-get install -y ydotool wl-clipboard libportaudio2 "
+       "python3-venv python3-dev build-essential")
+ROOT_GUARD = ('if [ "$(id -u)" -eq 0 ]; then echo "Run as your normal user, without sudo; '
+              'the script calls sudo itself where needed." >&2; exit 1; fi')
+REBOOT = ("Reboot once (or log out, wait 15 seconds, and log back in) so the new input group "
+          "applies to your session and to the ydotoold service.")
 
 
 def run_script(script, *args, home):
@@ -36,6 +41,7 @@ class ScriptFilesTest(unittest.TestCase):
         self.assertIn("--socket-path=%t/.ydotool_socket", text)
         self.assertIn("--socket-own=%U:%G", text)
         self.assertIn("Restart=on-failure", text)
+        self.assertIn("RestartSec=2", text)
         self.assertIn("WantedBy=default.target", text)
 
     def test_desktop_template(self):
@@ -43,6 +49,23 @@ class ScriptFilesTest(unittest.TestCase):
         for needle in ("Name=VTT", "GenericName=Speech to text", "Icon=vtt",
                        "Categories=Utility;Accessibility;", "StartupWMClass=vtt"):
             self.assertIn(needle, text)
+
+    def test_scripts_refuse_root_right_after_argument_parsing(self):
+        for script in (INSTALL, UNINSTALL):
+            text = script.read_text()
+            self.assertIn(ROOT_GUARD, text, script.name)
+            # the guard follows the argument loop and precedes any real work
+            self.assertLess(text.index("done\n"), text.index(ROOT_GUARD), script.name)
+            self.assertLess(text.index(ROOT_GUARD), text.index("ok()"), script.name)
+
+    def test_readme_install_and_troubleshooting(self):
+        text = (ROOT / "README.md").read_text()
+        self.assertIn("without sudo", text)
+        self.assertIn(REBOOT, text)
+        self.assertIn("systemctl --user restart vtt-ydotoold", text)
+        self.assertIn("systemctl --user list-unit-files | grep ydotool", text)
+        self.assertIn("python3-venv", text)
+        self.assertIn("ydotool cannot type", text)
 
     def test_launcher_executable(self):
         self.assertTrue(os.access(ROOT / "bin" / "vtt", os.X_OK))
@@ -63,7 +86,7 @@ class DryRunTest(unittest.TestCase):
             self.assertIn(APT, r.stdout)
             self.assertIn("usermod -aG input", r.stdout)
             self.assertIn("80-vtt-uinput.rules", r.stdout)
-            self.assertIn("Log out and back in once", r.stdout)
+            self.assertIn(REBOOT, r.stdout)
             self.assertEqual(list(Path(home).rglob("*")), [])
 
     def test_install_dry_run_no_sudo(self):

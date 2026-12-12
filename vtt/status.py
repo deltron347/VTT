@@ -9,7 +9,7 @@ from . import paths
 
 Check = namedtuple("Check", "name ok detail fix")
 
-LOGOUT = " Then log out and back in."
+LOGOUT = " Then reboot once (or log out, wait 15 seconds, and log back in)."
 FIX = "Run scripts/install.sh." + LOGOUT
 
 

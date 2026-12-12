@@ -44,7 +44,8 @@ def permission_problem() -> Optional[str]:
     if any(os.access(p, os.R_OK) for p in paths):
         return None
     return ("No input device is readable. Add your user to the 'input' group "
-            "(sudo usermod -aG input $USER), then log out and back in.")
+            "(sudo usermod -aG input $USER), then reboot once (or log out, wait 15 seconds, "
+            "and log back in).")
 
 
 class HotkeyListener(threading.Thread):

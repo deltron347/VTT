@@ -6,16 +6,18 @@ Push-to-talk speech-to-text for KDE Plasma on Wayland. Hold a key, speak, releas
 
 - Kubuntu 26.04 (KDE Plasma, Wayland), Python 3.14
 - A working microphone through PipeWire
-- Packages `ydotool`, `wl-clipboard`, `libportaudio2` (the installer adds them)
+- Packages `ydotool`, `wl-clipboard`, `libportaudio2`, and `python3-venv`, `python3-dev`, `build-essential` (evdev is built from source on Python 3.14); the installer adds them
 - Disk space for the model you choose (large-v3-turbo is about 1.6 GB)
 
 ## Install
+
+Run it as your normal user, without sudo (it refuses to run as root and calls `sudo` itself where needed):
 
 ```
 ./scripts/install.sh
 ```
 
-Then log out and back in once so the new group membership applies. The installer is safe to re-run. `--dry-run` prints every step and the exact `sudo` commands without changing anything; `--no-sudo` skips the `sudo` steps and prints them for you to run.
+Reboot once (or log out, wait 15 seconds, and log back in) so the new input group applies to your session and to the ydotoold service. The installer is safe to re-run. `--dry-run` prints every step and the exact `sudo` commands without changing anything; `--no-sudo` skips the `sudo` steps and prints them for you to run.
 
 It installs the apt packages, a udev rule for `/dev/uinput`, adds you to the `input` group, sets up a user service `vtt-ydotoold`, creates the venv, and adds a menu entry and a tray autostart entry.
 
@@ -25,7 +27,7 @@ Start VTT from the application menu. Open Settings, pick a model and press Downl
 
 ## Usage
 
-Hold Right Ctrl, speak, release. The text is typed at the cursor with a trailing space. Holds shorter than 250 ms are ignored. A recording stops and is transcribed at the length cap (5 minutes by default).
+Hold Right Ctrl, speak, release. The text is typed at the cursor with a trailing space. Holds shorter than 250 ms are ignored. A recording stops and is transcribed at the length cap (5 minutes by default); the text is typed once you release the key.
 
 Tray icon states: idle, recording (red), transcribing (busy), error. Left-click opens the window. The menu has Open, Pause dictation and Quit.
 
@@ -51,10 +53,13 @@ ydotool socket:
 - `systemctl --user status vtt-ydotoold`
 - `ls $XDG_RUNTIME_DIR/.ydotool_socket`
 - If you use another socket, set `YDOTOOL_SOCKET` to its path.
-- If the service failed right after install, log out and back in, then check again.
+- If the service failed right after install, reboot once (or log out, wait 15 seconds, and log back in), then check again.
+- If `systemctl --user status vtt-ydotoold` still shows failed, run `systemctl --user restart vtt-ydotoold`.
+- Check with `id` that `input` is listed.
+- Check `systemctl --user list-unit-files | grep ydotool` for a competing distro unit (for example `ydotool.service`) that holds `/dev/uinput` or the socket; disable it if it does.
 
 Key not detected or wrong keyboard:
-- `id` must list `input`. If not, log out and back in.
+- `id` must list `input`. If not, reboot once (or log out, wait 15 seconds, and log back in).
 - Use the key capture in Settings to set the key.
 - `ls -l /dev/input/event*` should show group `input` with read access.
 
@@ -64,6 +69,8 @@ Model download or offline:
 
 Text goes to the clipboard instead of the field:
 - Typing failed (ydotool socket or `/dev/uinput` access), so VTT copied the text and notified you. Paste with Ctrl+V and fix the cause using the Routing tab.
+- "Copied to clipboard (text has characters ydotool cannot type)": ydotool types only plain ASCII. Curly quotes, dashes and `…` are converted, but text with accents or other non-ASCII characters is copied instead. Paste it with Ctrl+V.
+- "Typing interrupted: full text copied to clipboard": you pressed the push-to-talk key while the previous text was still being typed. VTT stops typing (letters typed under Ctrl would become shortcuts) and copies the whole text; paste it with Ctrl+V.
 
 ## Manual check list
 
