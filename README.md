@@ -70,7 +70,7 @@ Model download or offline:
 Text goes to the clipboard instead of the field:
 - Typing failed (ydotool socket or `/dev/uinput` access), so VTT copied the text and notified you. Paste with Ctrl+V and fix the cause using the Routing tab.
 - "Copied to clipboard (text has characters ydotool cannot type)": ydotool types only plain ASCII. Curly quotes, dashes and `…` are converted, but text with accents or other non-ASCII characters is copied instead. Paste it with Ctrl+V.
-- "Typing interrupted: full text copied to clipboard": you pressed the push-to-talk key while the previous text was still being typed. VTT stops typing (letters typed under Ctrl would become shortcuts) and copies the whole text; paste it with Ctrl+V.
+- "Typing interrupted: the rest was copied to the clipboard": you pressed the push-to-talk key while the previous text was still being typed. VTT types in short chunks and stops after the current one (letters typed under Ctrl would become shortcuts), then copies the part not yet typed; paste it with Ctrl+V.
 
 ## Manual check list
 

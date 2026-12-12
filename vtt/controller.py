@@ -77,6 +77,9 @@ class Controller(QObject):
         self._spawn = spawn or (lambda fn: threading.Thread(target=fn, daemon=True).start())
         self._portaudio_check = portaudio_check or portaudio_problem
         self._held = []  # finished texts waiting for the PTT key to be released
+        # Texts whose queued delivery found the key down; they were dictated before anything in
+        # _held, so they are delivered first, in their own order.
+        self._deferred = []
         # Set while the PTT key is physically down (START until STOP/CANCEL, or after a
         # length-capped STOP until RELEASE). Read by the output thread before it types.
         self._key_down = threading.Event()
@@ -164,20 +167,29 @@ class Controller(QObject):
         elif action == ptt.RELEASE:
             self._release()
 
+    def record_start(self) -> None:
+        """Start a take from the Accuracy RECORD button: no PTT key is held."""
+        self._start(hotkey=False)
+
+    def record_stop(self) -> None:
+        """Stop a take started by record_start."""
+        self._stop(hotkey=False)
+
     def _key_released(self) -> None:
         self._key_down.clear()
         self._flush_held()
 
-    def _start(self) -> None:
-        self._key_down.set()
-        if self._delivering:
-            # Typing under the held PTT key would turn letters into Ctrl+letter shortcuts.
-            try:
-                self.output.interrupt()
-            except Exception:
-                log.exception("interrupt failed")
+    def _start(self, hotkey: bool = True) -> None:
         if self.cfg.paused or self._recorder is not None:
             return
+        if hotkey:
+            self._key_down.set()
+            if self._delivering:
+                # Typing under the held PTT key would turn letters into Ctrl+letter shortcuts.
+                try:
+                    self.output.interrupt()
+                except Exception:
+                    log.exception("interrupt failed")
         try:
             rec = self.recorder_factory(self.cfg.input_device, self.on_level)
             rec.max_seconds = self.cfg.max_seconds
@@ -188,6 +200,7 @@ class Controller(QObject):
             self._beep("start")
             rec.start()
         except Exception as e:
+            self._key_down.clear()
             self._error(f"Microphone unavailable: {e}")
             return
         self._recorder = rec
@@ -218,13 +231,14 @@ class Controller(QObject):
             self._set_state(IDLE if self._pending == 0 else TRANSCRIBING)
         self._key_released()
 
-    def _stop(self) -> None:
-        if self.ptt.capped:
-            # The length cap stopped the take but the key is still held: hold every result
-            # until RELEASE.
-            self._key_down.set()
-        else:
-            self._key_down.clear()
+    def _stop(self, hotkey: bool = True) -> None:
+        if hotkey:  # the Accuracy button leaves the key state to the hotkey
+            if self.ptt.capped:
+                # The length cap stopped the take but the key is still held: hold every
+                # result until RELEASE.
+                self._key_down.set()
+            else:
+                self._key_down.clear()
         if self._recorder is None:
             self._flush_held()
             return
@@ -275,7 +289,8 @@ class Controller(QObject):
     def _flush_held(self) -> None:
         if self._key_down.is_set():
             return
-        held, self._held = self._held, []
+        held = self._deferred + self._held
+        self._deferred, self._held = [], []
         for text in held:
             self._deliver(text)
 
@@ -299,7 +314,7 @@ class Controller(QObject):
         else:
             outcome, err = r
         if outcome == _DEFERRED:
-            self._held.append(text)
+            self._deferred.append(text)
             self._flush_held()  # no-op while the key is down
             return
         log.info("delivery: %s", outcome)

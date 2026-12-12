@@ -329,6 +329,55 @@ class ControllerTest(unittest.TestCase):
         self.c.on_ptt("start")
         self.assertEqual(self.output.interrupts, 1)  # nothing in flight any more
 
+    def test_accuracy_record_does_not_set_key_down_or_interrupt(self):
+        ow = DeferredWorker()
+        self.make(output_worker=ow)
+        self.c.on_ptt("start")
+        self.c.on_ptt("stop")  # delivery in flight
+        self.c.record_start()  # the Accuracy RECORD button: no key is held
+        self.assertEqual(self.output.interrupts, 0)
+        self.assertFalse(self.c._key_down.is_set())
+        self.assertEqual(self.states[-1], "recording")
+        ow.run_all()
+        self.assertEqual(self.output.calls, [("hello", "auto-type")])  # typed, not deferred
+        self.c.record_stop()
+        self.assertFalse(self.c._key_down.is_set())
+
+    def test_key_down_cleared_when_start_is_paused(self):
+        self.c.set_paused(True)
+        self.c.on_ptt("start")
+        self.assertFalse(self.c._key_down.is_set())
+
+    def test_key_down_cleared_when_microphone_fails(self):
+        def broken(device, on_level):
+            raise OSError("no mic")
+        self.make(recorder_factory=broken)
+        self.c.on_ptt("start")
+        self.assertEqual(self.states, ["error"])
+        self.assertFalse(self.c._key_down.is_set())
+
+    def test_deferred_texts_go_before_later_held_texts(self):
+        ow = DeferredWorker()
+        self.make(output_worker=ow)
+        self.engine.text = "a"
+        self.c.on_ptt("start")
+        self.c.on_ptt("stop")  # "a" queued for delivery
+        self.engine.text = "b"
+        self.c.on_ptt("start")
+        self.c.on_ptt("stop")  # "b" queued for delivery
+        self.c.ptt.max_seconds = 1.0
+        self.c.ptt.press(0.0)
+        self.c.on_ptt("start")  # key down: queued deliveries will defer
+        self.c.ptt.tick(1.0)
+        self.engine.text = "c"
+        self.c.on_ptt("stop")  # length cap: "c" held while the key is down
+        ow.run_all()  # "a" and "b" come back deferred
+        self.assertEqual(self.output.calls, [])
+        self.c.ptt.release(2.0)
+        self.c.on_ptt("release")
+        ow.run_all()
+        self.assertEqual([t for t, _ in self.output.calls], ["a", "b", "c"])
+
     def test_delivery_and_notify_run_on_output_worker(self):
         ow = DeferredWorker()
         self.make(output_worker=ow)

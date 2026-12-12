@@ -30,11 +30,13 @@ faster-whisper (CPU, `compute_type="int8"`), sounddevice (PortAudio over PipeWir
   ignored. Devices that appear later (hotplug) are picked up on a 3 s rescan.
 - **Output:** text is stripped, empty text is dropped, then a trailing space is appended.
   Mode `auto-type`: typographic quotes, dashes and ellipses are mapped to ASCII, then
-  `ydotool type --key-delay 4 --key-hold 4 -- <text>` with `YDOTOOL_SOCKET` set and a timeout of
-  10 s + 20 ms per character; on failure (non-zero exit, missing binary, timeout) copy with
+  `ydotool type --key-delay 4 --key-hold 4 -- <chunk>` per chunk of at most 16 characters (cut
+  after a space when possible), with `YDOTOOL_SOCKET` set and a timeout of 10 s + 20 ms per
+  character; on failure (non-zero exit, missing binary, timeout) copy the untyped rest with
   `wl-copy` and `notify-send` "VTT: copied to clipboard". Text with other non-ASCII characters
-  goes straight to the clipboard. Pressing the PTT key while text is being typed kills ydotool and
-  copies the full text to the clipboard ("Typing interrupted"). Mode `clipboard`: always wl-copy +
+  goes straight to the clipboard. Pressing the PTT key while text is being typed stops typing
+  after the current chunk (ydotool is never killed) and copies the untyped rest to the
+  clipboard ("Typing interrupted"). Mode `clipboard`: always wl-copy +
   notification.
 - **Models:** tiny, base, small, medium, large-v3-turbo, large-v3. Default large-v3-turbo. A model is
   "downloaded" if the HF cache has it (`local_files_only` load or snapshot check succeeds). First use

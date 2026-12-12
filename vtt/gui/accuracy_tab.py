@@ -89,7 +89,7 @@ class AccuracyTab(QWidget):
                 return  # a PTT dictation is open: the button waits for it
             self._recording = True
             self.c.accuracy_sink = self.on_result
-            self.c.on_ptt("start")
+            self.c.record_start()
             if self.c.state != "recording":
                 self._recording = False
                 self.c.accuracy_sink = None
@@ -98,7 +98,7 @@ class AccuracyTab(QWidget):
                 return
         else:
             self._recording = False
-            self.c.on_ptt("stop")
+            self.c.record_stop()
             # The sink was captured at STOP; a later PTT dictation must be typed, not routed here.
             self.c.accuracy_sink = None
         self._sync_button()
