@@ -1,3 +1,5 @@
+import os
+import types
 import unittest
 
 from evdev import ecodes
@@ -80,6 +82,77 @@ class HotkeyTest(unittest.TestCase):
         h.stop()
         h.join(2)
         self.assertFalse(h.is_alive())
+
+
+class FakeDev:
+    def __init__(self, caps_exc=None, events=None):
+        self.r, self.w = os.pipe()
+        os.write(self.w, b"x")
+        self.fd = self.r
+        self.caps_exc = caps_exc
+        self.events = events or []
+        self.closed = False
+
+    def fileno(self):
+        return self.r
+
+    def capabilities(self):
+        if self.caps_exc:
+            raise self.caps_exc
+        return {ecodes.EV_KEY: [ecodes.KEY_A, ecodes.KEY_SPACE]}
+
+    def read(self):
+        if self.events:
+            return [self.events.pop(0)]
+        raise OSError("unplugged")
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            os.close(self.r)
+            os.close(self.w)
+
+
+class DeviceHandlingTest(unittest.TestCase):
+    def test_failed_capabilities_closes_device(self):
+        for exc in (OSError("x"), RuntimeError("y")):
+            dev = FakeDev(caps_exc=exc)
+            h = HotkeyListener("KEY_RIGHTCTRL", lambda a: None, PTT(),
+                               list_devices=lambda: ["p"],
+                               open_device=lambda p: dev)
+            h._scan()
+            self.assertTrue(dev.closed)
+            self.assertEqual(h._devices, {})
+
+    def test_unplug_while_held_releases(self):
+        ev = types.SimpleNamespace(type=ecodes.EV_KEY,
+                                   code=ecodes.KEY_RIGHTCTRL, value=1)
+        dev = FakeDev(events=[ev])
+        acts = []
+        t = [0.0]
+        h = HotkeyListener("KEY_RIGHTCTRL", acts.append, PTT(min_hold=0.25),
+                           clock=lambda: t[0], list_devices=lambda: ["p"],
+                           open_device=lambda p: dev)
+        h._scan()
+        h._poll()
+        self.assertEqual(acts, ["start"])
+        t[0] = 1.0
+        h._poll()  # read raises OSError -> dropped -> release
+        self.assertEqual(acts, ["start", "stop"])
+        self.assertTrue(dev.closed)
+
+    def test_unplug_short_hold_cancels(self):
+        ev = types.SimpleNamespace(type=ecodes.EV_KEY,
+                                   code=ecodes.KEY_RIGHTCTRL, value=1)
+        dev = FakeDev(events=[ev])
+        acts = []
+        h = HotkeyListener("KEY_RIGHTCTRL", acts.append, PTT(),
+                           clock=lambda: 0.0, list_devices=lambda: ["p"],
+                           open_device=lambda p: dev)
+        h._scan()
+        h._poll()
+        h._poll()
+        self.assertEqual(acts, ["start", "cancel"])
 
 
 if __name__ == "__main__":

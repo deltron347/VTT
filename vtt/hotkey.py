@@ -2,7 +2,7 @@
 import glob
 import logging
 import os
-import select
+import selectors
 import threading
 import time
 from typing import Callable, Optional
@@ -62,12 +62,16 @@ class HotkeyListener(threading.Thread):
         self._stop_event = threading.Event()
         self._capture: Optional[Callable[[str], None]] = None
         self._devices = {}  # path -> device
+        self._sel = selectors.DefaultSelector()
+        self._capture_lock = threading.Lock()
+        self._held_source = None
 
     def set_key(self, name: str) -> None:
         self._code = key_code(name)
 
     def capture_next(self, callback: Callable[[str], None]) -> None:
-        self._capture = callback
+        with self._capture_lock:
+            self._capture = callback
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -80,15 +84,20 @@ class HotkeyListener(threading.Thread):
         except Exception:
             log.exception("on_action failed")
 
-    def process_event(self, code: int, value: int, now: float) -> None:
-        cb = self._capture
+    def process_event(self, code: int, value: int, now: float,
+                      source=None) -> None:
+        with self._capture_lock:
+            cb = self._capture
+            if cb is not None:
+                if value != 1:
+                    return
+                name = _key_name(code)
+                if name is None:
+                    return
+                self._capture = None
+            else:
+                name = None
         if cb is not None:
-            if value != 1:
-                return
-            name = _key_name(code)
-            if name is None:
-                return
-            self._capture = None
             try:
                 cb(name)
             except Exception:
@@ -97,8 +106,12 @@ class HotkeyListener(threading.Thread):
         if code != self._code:
             return
         if value == 1:
-            self._dispatch(self._ptt.press(now))
+            action = self._ptt.press(now)
+            if action is not None:
+                self._held_source = source
+            self._dispatch(action)
         elif value == 0:
+            self._held_source = None
             self._dispatch(self._ptt.release(now))
 
     def _scan(self) -> None:
@@ -112,22 +125,58 @@ class HotkeyListener(threading.Thread):
                 continue
             try:
                 dev = self._open_device(path)
-                if is_keyboard(dev.capabilities()):
-                    self._devices[path] = dev
-                else:
-                    dev.close()
             except OSError:
                 continue
             except Exception:
                 log.exception("cannot open %s", path)
+                continue
+            try:
+                ok = is_keyboard(dev.capabilities())
+                if ok:
+                    self._sel.register(dev, selectors.EVENT_READ, path)
+                    self._devices[path] = dev
+            except Exception:
+                ok = False
+                log.warning("cannot inspect %s", path, exc_info=True)
+            if not ok:
+                try:
+                    dev.close()
+                except Exception:
+                    pass
 
-    def _drop(self, path: str) -> None:
+    def _drop(self, path: str, now: float) -> None:
         dev = self._devices.pop(path, None)
         if dev is not None:
+            try:
+                self._sel.unregister(dev)
+            except Exception:
+                pass
             try:
                 dev.close()
             except Exception:
                 pass
+        if self._held_source == path:
+            self._held_source = None
+            self._dispatch(self._ptt.release(now))
+
+    def _poll(self) -> None:
+        try:
+            ready = self._sel.select(POLL_TIMEOUT)
+        except (OSError, ValueError):
+            for p in list(self._devices):
+                self._drop(p, self._clock())
+            return
+        for key, _ in ready:
+            path = key.data
+            dev = self._devices.get(path)
+            if dev is None:
+                continue
+            try:
+                for ev in dev.read():
+                    if ev.type == ecodes.EV_KEY:
+                        self.process_event(ev.code, ev.value, self._clock(), path)
+            except OSError:
+                self._drop(path, self._clock())
 
     def run(self) -> None:
         last_scan = -RESCAN_SECONDS
@@ -141,24 +190,8 @@ class HotkeyListener(threading.Thread):
                 if not self._devices:
                     self._stop_event.wait(POLL_TIMEOUT)
                     continue
-                by_fd = {d.fd: p for p, d in self._devices.items()}
-                try:
-                    ready, _, _ = select.select(list(by_fd), [], [], POLL_TIMEOUT)
-                except (OSError, ValueError):
-                    for p in list(self._devices):
-                        self._drop(p)
-                    continue
-                for fd in ready:
-                    path = by_fd[fd]
-                    dev = self._devices.get(path)
-                    if dev is None:
-                        continue
-                    try:
-                        for ev in dev.read():
-                            if ev.type == ecodes.EV_KEY:
-                                self.process_event(ev.code, ev.value, self._clock())
-                    except OSError:
-                        self._drop(path)
+                self._poll()
         finally:
             for p in list(self._devices):
-                self._drop(p)
+                self._drop(p, self._clock())
+            self._sel.close()
