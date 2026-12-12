@@ -43,13 +43,15 @@ class Controller(QObject):
     paused_changed = Signal(bool)
     config_changed = Signal()
     key_captured = Signal(str)
+    about_to_record = Signal()  # emitted on the GUI thread just before a recorder opens
     _call = Signal(object, object)  # (callback, result): runs callback on the GUI thread
 
     def __init__(self, config_path: Path, state_dir: Path, engine, worker,
                  recorder_factory: Callable, output, sound_player: Callable[[str], None],
                  runner=subprocess.run, autostart_exec: str = "", autostart_dir: Optional[Path] = None,
                  is_downloaded=models.is_downloaded, downloader=models.download,
-                 device_lister=None, parent=None):
+                 device_lister=None, output_worker=None, spawn=None, portaudio_check=None,
+                 parent=None):
         super().__init__(parent)
         self.config_path = Path(config_path)
         self.state_dir = Path(state_dir)
@@ -65,12 +67,22 @@ class Controller(QObject):
         self._is_downloaded = is_downloaded
         self._downloader = downloader
         self._device_lister = device_lister
+        if output_worker is None:
+            from .engine import EngineWorker  # a generic FIFO thread: keeps delivery order
+            output_worker = EngineWorker()
+            output_worker.name = "vtt-output"
+            output_worker.start()
+        self.output_worker = output_worker
+        self._spawn = spawn or (lambda fn: threading.Thread(target=fn, daemon=True).start())
+        self._portaudio_check = portaudio_check or portaudio_problem
+        self._held = []  # finished texts waiting for the PTT key to be released
         self.history_path = self.state_dir / "accuracy_history.jsonl"
         self.ptt = ptt.PTT(max_seconds=float(self.cfg.max_seconds))
         self.ptt.paused = self.cfg.paused
         self.hotkey = None
         self.state = IDLE
         self.last_message = ""
+        self.last_delivery_error = None
         self.accuracy_sink: Optional[Callable] = None
         # Set by the main window: PTT routes to the Accuracy tab while it is current and active.
         self.accuracy_route: Optional[Callable[[], bool]] = None
@@ -81,6 +93,7 @@ class Controller(QObject):
         self.engine.set_language(self.cfg.language)
         self._call.connect(self._on_call)
         self.ptt_requested.connect(self.on_ptt)
+        self.download_finished.connect(self._on_downloaded)
 
     # ---- plumbing -------------------------------------------------------
     @Slot(object, object)
@@ -103,11 +116,18 @@ class Controller(QObject):
         self.message.emit(text)
 
     def notify(self, text: str) -> None:
-        try:
-            self._run(["notify-send", "-a", "VTT", "-i", "vtt", "VTT", text],
-                      timeout=NOTIFY_TIMEOUT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
+        """notify-send on the output thread (never blocks the GUI); errors are swallowed."""
+        def job():
+            try:
+                self._run(["notify-send", "-a", "VTT", "-i", "vtt", "VTT", text],
+                          timeout=NOTIFY_TIMEOUT, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        self.output_worker.submit(job, lambda _r: None)
+
+    def portaudio_problem(self):
+        return self._portaudio_check()
 
     def _error(self, text: str, notify: bool = False) -> None:
         log.warning("%s", text)
@@ -143,11 +163,12 @@ class Controller(QObject):
         try:
             rec = self.recorder_factory(self.cfg.input_device, self.on_level)
             rec.max_seconds = self.cfg.max_seconds
+            self.about_to_record.emit()
+            self._beep("start")  # before the stream opens, so the beep is not recorded
             rec.start()
         except Exception as e:
             self._error(f"Microphone unavailable: {e}")
             return
-        self._beep("start")
         self._recorder = rec
         log.info("recording started")
         self._set_state(RECORDING)
@@ -167,13 +188,15 @@ class Controller(QObject):
             return
         self._take_audio()
         if self.state != ERROR:
-            log.info("recording cancelled (short press)")
+            log.info("recording cancelled")
             self._set_state(IDLE if self._pending == 0 else TRANSCRIBING)
+        self._flush_held()
 
     def _stop(self) -> None:
         if self._recorder is None:
             return
         audio = self._take_audio()
+        self._flush_held()
         if audio is None:
             return
         self._beep("stop")
@@ -208,19 +231,45 @@ class Controller(QObject):
                 sink(result, audio)
             except Exception:
                 log.exception("accuracy sink failed")
+        elif self._recorder is not None:
+            # The PTT key is held again: typing now would turn letters into Ctrl+letter shortcuts.
+            self._held.append(text)
         else:
-            outcome = self.output.deliver(text, self.cfg.output_mode)
-            log.info("delivery: %s", outcome)
-            if outcome == "failed":
-                self._say("Could not type or copy the text: " + (self.output.last_error or "unknown"))
-            self.delivered.emit(outcome)
+            self._deliver(text)
         if self._recorder is None and self._pending == 0:
             self._set_state(IDLE)
+
+    def _flush_held(self) -> None:
+        held, self._held = self._held, []
+        for text in held:
+            self._deliver(text)
+
+    def _deliver(self, text: str) -> None:
+        mode = self.cfg.output_mode
+        output = self.output
+
+        def job():
+            outcome = output.deliver(text, mode)
+            return outcome, output.last_error
+        self.output_worker.submit(job, self._post(self._delivered_done))
+
+    def _delivered_done(self, r) -> None:
+        if isinstance(r, Exception):
+            outcome, err = "failed", str(r)
+        else:
+            outcome, err = r
+        log.info("delivery: %s", outcome)
+        self.last_delivery_error = err
+        if outcome == "failed":
+            self._say("Could not type or copy the text: " + (err or "unknown"))
+        self.delivered.emit(outcome)
 
     # ---- settings -------------------------------------------------------
     def set_paused(self, paused: bool) -> None:
         paused = bool(paused)
         self.ptt.paused = paused
+        if paused and self._recorder is not None:
+            self._cancel()
         if self.cfg.paused != paused:
             self.cfg.paused = paused
             self._save()
@@ -239,6 +288,8 @@ class Controller(QObject):
         self.engine.set_language(cfg.language)
         self.ptt.max_seconds = float(cfg.max_seconds)
         self.ptt.paused = cfg.paused
+        if cfg.paused and self._recorder is not None:
+            self._cancel()
         if self.hotkey is not None and cfg.ptt_key != old.ptt_key:
             try:
                 self.hotkey.set_key(cfg.ptt_key)
@@ -301,6 +352,10 @@ class Controller(QObject):
         self.hotkey.capture_next(self.key_captured.emit)
         return True
 
+    def cancel_capture(self) -> None:
+        if self.hotkey is not None:
+            self.hotkey.capture_next(None)
+
     def download(self, name: str) -> None:
         def progress(done, total):
             self.download_progress.emit(int(done), int(total))
@@ -313,7 +368,11 @@ class Controller(QObject):
                 self.download_finished.emit(name, False, str(e))
                 return
             self.download_finished.emit(name, True, "")
-        threading.Thread(target=run, daemon=True, name=f"download-{name}").start()
+        self._spawn(run)
+
+    def _on_downloaded(self, name: str, ok: bool, _err: str) -> None:
+        if ok and name == self.cfg.model:
+            self.load_model(name)
 
     # ---- accuracy -------------------------------------------------------
     def compare(self, audio, names, on_row: Callable, on_done: Callable[[], None]) -> None:
@@ -352,7 +411,10 @@ class Controller(QObject):
     def shutdown(self) -> None:
         if self.hotkey is not None:
             self.hotkey.stop()
+            if self.hotkey.is_alive():
+                self.hotkey.join(timeout=1.0)
         self._take_audio()
-        stop = getattr(self.worker, "stop", None)
-        if stop is not None:
-            stop()
+        for w in (self.worker, self.output_worker):
+            stop = getattr(w, "stop", None)
+            if stop is not None:
+                stop()

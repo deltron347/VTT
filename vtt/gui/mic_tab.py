@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (QComboBox, QFormLayout, QHBoxLayout, QLabel, QPro
                                QPushButton, QVBoxLayout, QWidget)
 
 from vtt import audio
-from vtt.controller import portaudio_problem
 
 METER_FLOOR = -60.0
 STALE = 0.25
@@ -20,6 +19,7 @@ class MicTab(QWidget):
         self.c = controller
         self.samples = None
         self._rec = None
+        self._monitor = None  # level-only stream while the tab is visible (keeps no samples)
         self.peak_hold = audio.PeakHold(1.5)
         self.quiet = audio.QuietDetector(2.0, -50.0)
 
@@ -68,10 +68,56 @@ class MicTab(QWidget):
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
 
-        p = portaudio_problem()
-        if p:
-            self.problem.setText(p)
+        self._pa_problem = self.c.portaudio_problem()
+        if self._pa_problem:
+            self.problem.setText(self._pa_problem)
             self.record.setEnabled(False)
+        controller.about_to_record.connect(self.stop_monitor)
+        controller.state_changed.connect(self._state_changed)
+
+    # ---- live meter monitor -------------------------------------------
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.start_monitor()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.stop_monitor()
+
+    def _state_changed(self, state: str) -> None:
+        if state != "recording":
+            self.start_monitor()
+
+    def start_monitor(self) -> None:
+        if (self._monitor is not None or self._rec is not None or self._pa_problem
+                or not self.isVisible() or self.c.state == "recording"):
+            return
+        try:
+            rec = self.c.recorder_factory(self.c.cfg.input_device, self.c.on_level)
+            rec.max_seconds = 0  # levels only: the Recorder keeps no samples
+            rec.start()
+        except Exception as e:
+            self.info.setText(f"Meter unavailable: {e}")
+            return
+        self._monitor = rec
+
+    def stop_monitor(self) -> None:
+        rec, self._monitor = self._monitor, None
+        if rec is not None:
+            try:
+                rec.stop()
+            except Exception:
+                pass
+
+    def shutdown(self) -> None:
+        self.timer.stop()
+        self.stop_monitor()
+        rec, self._rec = self._rec, None
+        if rec is not None:
+            try:
+                rec.stop()
+            except Exception:
+                pass
 
     def _fill_devices(self) -> None:
         self.devices.blockSignals(True)
@@ -86,6 +132,8 @@ class MicTab(QWidget):
         value = self.devices.currentData() or ""
         if value != self.c.cfg.input_device:
             self.c.apply_config(dataclasses.replace(self.c.cfg, input_device=value))
+            self.stop_monitor()
+            self.start_monitor()
 
     def refresh(self) -> None:
         rms, peak, at = self.c.last_level
@@ -102,14 +150,16 @@ class MicTab(QWidget):
         self.hint.setText("Too quiet" if quiet else "")
 
     def start_test(self) -> None:
-        if self._rec is not None:
+        if self._rec is not None or self.c.state == "recording":
             return
+        self.stop_monitor()
         try:
             rec = self.c.recorder_factory(self.c.cfg.input_device, self.c.on_level)
             rec.max_seconds = TEST_MS / 1000
             rec.start()
         except Exception as e:
             self.info.setText(f"Microphone unavailable: {e}")
+            self.start_monitor()
             return
         self._rec = rec
         self.record.setEnabled(False)
@@ -118,14 +168,16 @@ class MicTab(QWidget):
 
     def stop_test(self) -> None:
         rec, self._rec = self._rec, None
-        self.record.setEnabled(True)
+        self.record.setEnabled(not self._pa_problem)
         if rec is None:
             return
         try:
             self.samples = rec.stop()
         except Exception as e:
             self.info.setText(f"Recording failed: {e}")
+            self.start_monitor()
             return
+        self.start_monitor()
         secs = len(self.samples) / 16000
         self.info.setText(f"Recorded {secs:.1f} s (kept in memory only).")
         self.play.setEnabled(len(self.samples) > 0)

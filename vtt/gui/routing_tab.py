@@ -82,8 +82,8 @@ class RoutingTab(QWidget):
 
     def show_delivery(self, outcome: str) -> None:
         text = f"Last delivery: {outcome}"
-        if self.c.output.last_error:
-            text += f" ({self.c.output.last_error})"
+        if self.c.last_delivery_error:
+            text += f" ({self.c.last_delivery_error})"
         self.result.setText(text)
         if self.dictate_here.isChecked():
             self.box.setFocus()

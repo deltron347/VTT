@@ -38,6 +38,9 @@ class MainWindow(QMainWindow):
     def _state(self, state: str) -> None:
         self.setWindowTitle("VTT" if state == "idle" else f"VTT ({state})")
 
+    def shutdown(self) -> None:
+        self.mic.shutdown()
+
     def show_raise(self) -> None:
         self.show()
         self.setWindowState(self.windowState() & ~Qt.WindowMinimized)

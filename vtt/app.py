@@ -178,7 +178,7 @@ def main(argv=None) -> int:
         sock.waitForReadyRead(300)
         msg = bytes(sock.readAll())
         sock.deleteLater()
-        if msg.strip() != b"tray":
+        if msg.strip() == b"show":
             window.show_raise()
     server.newConnection.connect(incoming)
 
@@ -201,6 +201,7 @@ def main(argv=None) -> int:
     log.info("VTT started (model %s, key %s)", controller.cfg.model, controller.cfg.ptt_key)
     code = app.exec()
     window.allow_close = True
+    window.shutdown()
     tray.hide()
     controller.shutdown()
     server.close()

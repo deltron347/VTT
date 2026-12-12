@@ -26,6 +26,23 @@ class SyncWorker:
         done(r)
 
 
+class DeferredWorker:
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, fn, done):
+        self.jobs.append((fn, done))
+
+    def run_all(self):
+        while self.jobs:
+            fn, done = self.jobs.pop(0)
+            try:
+                r = fn()
+            except Exception as e:
+                r = e
+            done(r)
+
+
 class FakeEngine:
     def __init__(self, text="hello", raise_exc=None):
         self.text = text
@@ -48,13 +65,15 @@ class FakeEngine:
 
 
 class FakeRecorder:
-    def __init__(self):
+    def __init__(self, log=None):
+        self.log = log if log is not None else []
         self.started = 0
         self.stopped = 0
         self.max_seconds = None
 
     def start(self):
         self.started += 1
+        self.log.append("rec.start")
 
     def stop(self):
         self.stopped += 1
@@ -72,11 +91,13 @@ class FakeOutput:
 
 
 class Sounds:
-    def __init__(self):
+    def __init__(self, log=None):
+        self.log = log if log is not None else []
         self.played = []
 
     def __call__(self, kind):
         self.played.append(kind)
+        self.log.append("beep." + kind)
 
 
 class Runner:
@@ -97,17 +118,22 @@ class ControllerTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def make(self, engine=None, recorder_factory=None):
+    def make(self, engine=None, recorder_factory=None, worker=None, output_worker=None,
+             downloader=None):
+        self.log = []
         self.engine = engine or FakeEngine()
-        self.recorder = FakeRecorder()
+        self.recorder = FakeRecorder(self.log)
         self.output = FakeOutput()
-        self.sounds = Sounds()
+        self.sounds = Sounds(self.log)
         self.runner = Runner()
         self.c = Controller(
-            self.cfg_path, self.root / "state", self.engine, SyncWorker(),
+            self.cfg_path, self.root / "state", self.engine, worker or SyncWorker(),
             recorder_factory or (lambda device, on_level: self.recorder),
             self.output, self.sounds, runner=self.runner,
-            autostart_exec="/x/bin/vtt", autostart_dir=self.root / "autostart")
+            autostart_exec="/x/bin/vtt", autostart_dir=self.root / "autostart",
+            output_worker=output_worker or SyncWorker(),
+            downloader=downloader or (lambda name, progress: None),
+            spawn=lambda fn: fn())
         self.states = []
         self.messages = []
         self.c.state_changed.connect(self.states.append)
@@ -201,6 +227,87 @@ class ControllerTest(unittest.TestCase):
         self.assertAlmostEqual(w, 0.5)
         avg = self.c.accuracy_averages()
         self.assertEqual(avg["tiny"]["runs"], 1)
+
+    def test_result_held_until_next_stop(self):
+        w = DeferredWorker()
+        self.make(worker=w)
+        self.c.on_ptt("start")
+        self.c.on_ptt("stop")
+        self.c.on_ptt("start")  # key down again before the first result arrives
+        w.run_all()
+        self.assertEqual(self.output.calls, [])  # never type while the PTT key is held
+        self.c.on_ptt("stop")
+        self.assertEqual(self.output.calls, [("hello", "auto-type")])
+        w.run_all()
+        self.assertEqual(len(self.output.calls), 2)
+        self.assertEqual(self.states[-1], "idle")
+
+    def test_result_held_until_cancel(self):
+        w = DeferredWorker()
+        self.make(worker=w)
+        self.c.on_ptt("start")
+        self.c.on_ptt("stop")
+        self.c.on_ptt("start")
+        w.run_all()
+        self.assertEqual(self.output.calls, [])
+        self.c.on_ptt("cancel")
+        self.assertEqual(self.output.calls, [("hello", "auto-type")])
+        self.assertEqual(self.states[-1], "idle")
+
+    def test_delivery_and_notify_run_on_output_worker(self):
+        ow = DeferredWorker()
+        self.make(output_worker=ow)
+        outcomes = []
+        self.c.delivered.connect(outcomes.append)
+        self.c.on_ptt("start")
+        self.c.on_ptt("stop")
+        self.assertEqual(self.output.calls, [])
+        ow.run_all()
+        self.assertEqual(self.output.calls, [("hello", "auto-type")])
+        self.assertEqual(outcomes, ["typed"])
+        self.c.notify("x")
+        self.assertEqual(self.runner.cmds, [])
+        ow.run_all()
+        self.assertEqual(self.runner.cmds[0][0], "notify-send")
+
+    def test_pause_while_recording_cancels_take(self):
+        self.c.on_ptt("start")
+        self.c.set_paused(True)
+        self.assertEqual(self.recorder.stopped, 1)
+        self.c.on_ptt("stop")
+        self.assertEqual(self.engine.calls, [])
+        self.assertEqual(self.states[-1], "idle")
+
+    def test_start_beep_before_recording_starts(self):
+        about = []
+        self.c.about_to_record.connect(lambda: about.append(list(self.log)))
+        self.c.on_ptt("start")
+        self.assertEqual(self.log, ["beep.start", "rec.start"])
+        self.assertEqual(about, [[]])
+
+    def test_download_of_configured_model_warm_loads(self):
+        self.c.download("small")
+        self.assertEqual(self.engine.loaded, [])
+        self.c.download("large-v3-turbo")
+        self.assertEqual(self.engine.loaded, ["large-v3-turbo"])
+
+    def test_shutdown_joins_hotkey(self):
+        class Listener:
+            stopped = joined = False
+
+            def stop(self):
+                self.stopped = True
+
+            def is_alive(self):
+                return True
+
+            def join(self, timeout=None):
+                self.joined = timeout
+        lst = Listener()
+        self.c.attach_hotkey(lst)
+        self.c.shutdown()
+        self.assertTrue(lst.stopped)
+        self.assertEqual(lst.joined, 1.0)
 
 
 if __name__ == "__main__":

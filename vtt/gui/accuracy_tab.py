@@ -30,6 +30,7 @@ class AccuracyTab(QWidget):
         self.index = 0
         self.last_audio = None
         self._recording = False
+        self._comparing = False
 
         self.reference = QLabel()
         self.reference.setWordWrap(True)
@@ -84,35 +85,40 @@ class AccuracyTab(QWidget):
 
     def toggle_record(self) -> None:
         if not self._recording:
+            if self.c.state == "recording":
+                return  # a PTT dictation is open: the button waits for it
+            self._recording = True
             self.c.accuracy_sink = self.on_result
             self.c.on_ptt("start")
             if self.c.state != "recording":
+                self._recording = False
                 self.c.accuracy_sink = None
                 self.info.setText(self.c.last_message or "Could not start recording.")
+                self._sync_button()
                 return
-            self._recording = True
-            self.record_btn.setText("STOP")
         else:
             self._recording = False
-            self.record_btn.setText("RECORD")
             self.c.on_ptt("stop")
-            if self.c.state != "transcribing":
-                self.c.accuracy_sink = None
+            # The sink was captured at STOP; a later PTT dictation must be typed, not routed here.
+            self.c.accuracy_sink = None
+        self._sync_button()
+
+    def _sync_button(self) -> None:
+        self.record_btn.setText("STOP" if self._recording else "RECORD")
+        self.record_btn.setEnabled(self._recording or self.c.state != "recording")
 
     def _state_changed(self, state: str) -> None:
+        if self._recording and state != "recording":
+            # cancelled (pause) or failed while the button owned the recording
+            self._recording = False
+            self.c.accuracy_sink = None
         if state == "error":
-            if self.c.accuracy_sink == self.on_result:
-                self.c.accuracy_sink = None
-            if self._recording:
-                self._recording = False
-                self.record_btn.setText("RECORD")
             self.info.setText(self.c.last_message)
+        self._sync_button()
 
     def on_result(self, result, audio) -> None:
-        if self.c.accuracy_sink == self.on_result:
-            self.c.accuracy_sink = None
         self.last_audio = audio
-        self.compare_btn.setEnabled(True)
+        self.compare_btn.setEnabled(not self._comparing)
         self.add_row(result)
 
     def add_row(self, result) -> None:
@@ -142,11 +148,13 @@ class AccuracyTab(QWidget):
         if not names:
             self.info.setText("No downloaded models: download one in Settings.")
             return
+        self._comparing = True
         self.compare_btn.setEnabled(False)
         self.info.setText(f"Comparing {len(names)} models…")
         self.c.compare(self.last_audio, names, self._compare_row, self._compare_done)
 
     def _compare_done(self) -> None:
+        self._comparing = False
         self.compare_btn.setEnabled(True)
         self.info.setText("Compare finished.")
 
