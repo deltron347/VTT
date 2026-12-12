@@ -1,3 +1,13 @@
 .venv/
 .superpowers/
 __pycache__/
+*.pyc
+*.wav
+*.flac
+*.ogg
+*.mp3
+*.npy
+recordings/
+*history*.jsonl
+config.toml
+*.log
