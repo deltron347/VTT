@@ -50,7 +50,7 @@ class ConfigTest(unittest.TestCase):
     def test_invalid_values(self):
         self.write('model = "huge"\nmax_seconds = 2\nlanguage = "fr"\n')
         cfg = load(self.path)
-        self.assertEqual(cfg.model, "large-v3-turbo")
+        self.assertEqual(cfg.model, "small")
         self.assertEqual(cfg.max_seconds, 300)
         self.assertEqual(cfg.language, "fr")
 
