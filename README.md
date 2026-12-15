@@ -23,7 +23,7 @@ It installs the apt packages, a udev rule for `/dev/uinput`, adds you to the `in
 
 ## First run
 
-Start VTT from the application menu. Open Settings, pick a model and press Download. The default, large-v3-turbo, is about 1.6 GB; `small` is much smaller and faster, at some cost in accuracy. Models are cached locally and used offline afterwards.
+Start VTT from the application menu. Open Settings, pick a model and press Download. The default, `small`, is light and fast; large-v3-turbo (about 1.6 GB) is more accurate but needs more disk and CPU. Models are cached locally and used offline afterwards.
 
 ## Usage
 
