@@ -83,7 +83,10 @@ def input_devices(sd=None, saved: str = "") -> list[tuple[str, str]]:
             if d.get("max_input_channels", 0) <= 0:
                 continue
             name = d["name"]
-            if name.lower().endswith(".monitor") or name == "Default Source":
+            low = name.lower()
+            if low.endswith(".monitor") or name == "Default Source":
+                continue
+            if "clean" in low or "echo" in low:  # noise-suppressed / echo-cancel copies
                 continue
             try:
                 api = sd.query_hostapis(d["hostapi"])["name"]
@@ -93,7 +96,7 @@ def input_devices(sd=None, saved: str = "") -> list[tuple[str, str]]:
             (pulse if api == "PulseAudio" else other).append((dev_id, _friendly(name)))
         found = pulse or other
         if saved and saved not in [i for i, _ in found]:
-            found.append((saved, f"{saved.split(',')[0]} (not connected)"))
+            found.append((saved, f"{saved.split(',')[0]} (not listed)"))
         return default + found
     except Exception:
         return default

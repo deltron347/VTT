@@ -143,20 +143,22 @@ class InputDevicesTest(unittest.TestCase):
             {"name": "haruna", "max_input_channels": 2, "hostapi": 1},
             {"name": "Default Source", "max_input_channels": 32, "hostapi": 2},
             {"name": "vmic_clean", "max_input_channels": 1, "hostapi": 2},
+            {"name": "alsa_input.pci-1.analog-stereo", "max_input_channels": 2, "hostapi": 2},
             {"name": "alsa_output.pci-1.analog-stereo.monitor", "max_input_channels": 2, "hostapi": 2},
             {"name": "bluez_input.AA:BB", "max_input_channels": 1, "hostapi": 2},
         ])
         sd.apis = ["ALSA", "JACK", "PulseAudio"]
         res = audio.input_devices(sd=sd)
         self.assertEqual([i for i, _ in res],
-                         ["", "vmic_clean, PulseAudio", "bluez_input.AA:BB, PulseAudio"])
+                         ["", "alsa_input.pci-1.analog-stereo, PulseAudio",
+                          "bluez_input.AA:BB, PulseAudio"])
         self.assertEqual(res[2][1], "Bluetooth headset mic")
 
     def test_saved_missing_device_kept(self):
         sd = FakeSD([{"name": "vmic_clean", "max_input_channels": 1, "hostapi": 0}])
         sd.apis = ["PulseAudio"]
         res = audio.input_devices(sd=sd, saved="gone, PulseAudio")
-        self.assertEqual(res[-1], ("gone, PulseAudio", "gone (not connected)"))
+        self.assertEqual(res[-1], ("gone, PulseAudio", "gone (not listed)"))
 
     def test_error(self):
         self.assertEqual(audio.input_devices(sd=FakeSD(fail=True)),
