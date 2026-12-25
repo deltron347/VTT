@@ -54,7 +54,8 @@ class FakeSD:
         return s
 
     def query_hostapis(self, i=None):
-        return {"name": "ALSA"}
+        apis = getattr(self, "apis", None)
+        return {"name": apis[i] if apis else "ALSA"}
 
     def play(self, samples, samplerate=None):
         self.played.append((samples, samplerate))
@@ -133,6 +134,28 @@ class InputDevicesTest(unittest.TestCase):
         self.assertEqual(res[1][0], "pipewire, ALSA")
         self.assertEqual(res[2], ("hw:0, ALSA", "hw:0 (ALSA)"))
         self.assertEqual(len(res), 3)
+
+    def test_pipewire_list_is_short(self):
+        sd = FakeSD([
+            {"name": "default", "max_input_channels": 128, "hostapi": 0},
+            {"name": "VMic (Clean)", "max_input_channels": 1, "hostapi": 1},
+            {"name": "haruna", "max_input_channels": 2, "hostapi": 1},
+            {"name": "Default Source", "max_input_channels": 32, "hostapi": 2},
+            {"name": "vmic_clean", "max_input_channels": 1, "hostapi": 2},
+            {"name": "alsa_output.pci-1.analog-stereo.monitor", "max_input_channels": 2, "hostapi": 2},
+            {"name": "bluez_input.AA:BB", "max_input_channels": 1, "hostapi": 2},
+        ])
+        sd.apis = ["ALSA", "JACK", "PulseAudio"]
+        res = audio.input_devices(sd=sd)
+        self.assertEqual([i for i, _ in res],
+                         ["", "vmic_clean, PulseAudio", "bluez_input.AA:BB, PulseAudio"])
+        self.assertEqual(res[2][1], "Bluetooth headset mic")
+
+    def test_saved_missing_device_kept(self):
+        sd = FakeSD([{"name": "vmic_clean", "max_input_channels": 1, "hostapi": 0}])
+        sd.apis = ["PulseAudio"]
+        res = audio.input_devices(sd=sd, saved="gone, PulseAudio")
+        self.assertEqual(res[-1], ("gone, PulseAudio", "gone (not connected)"))
 
     def test_error(self):
         self.assertEqual(audio.input_devices(sd=FakeSD(fail=True)),

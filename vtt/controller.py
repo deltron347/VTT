@@ -402,7 +402,7 @@ class Controller(QObject):
     def input_devices(self) -> list:
         if self._device_lister is None:
             from . import audio
-            return audio.input_devices()
+            return audio.input_devices(saved=self.cfg.input_device)
         return self._device_lister()
 
     def attach_hotkey(self, listener) -> None:

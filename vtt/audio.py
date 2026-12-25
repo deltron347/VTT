@@ -57,27 +57,44 @@ def _sd(sd=None):
     return sounddevice
 
 
-def input_devices(sd=None) -> list[tuple[str, str]]:
-    """(id, label) pairs. The id is "name, host API", which sounddevice matches exactly
-    (a bare name can match several devices); "" means the system default."""
+def _friendly(name: str) -> str:
+    low = name.lower()
+    if low.startswith("alsa_input."):
+        return f"Built-in / wired mic ({name.split('.', 1)[1]})"
+    if low.startswith("bluez_input."):
+        return "Bluetooth headset mic"
+    return name
+
+
+def input_devices(sd=None, saved: str = "") -> list[tuple[str, str]]:
+    """(id, label) pairs of real microphones. The id is "name, host API", which
+    sounddevice matches exactly; "" means the system default.
+
+    Only PipeWire's PulseAudio view is queried: ALSA and JACK each repeat every
+    PipeWire node again (that is why the list used to show ~27 entries), and
+    ".monitor" sources are just loopbacks of speakers. If the PulseAudio view is
+    missing (non-PipeWire system) every non-monitor input is kept instead.
+    A saved choice that is no longer present stays selectable so it never breaks."""
     default = [DEFAULT_DEVICE]
     try:
         sd = _sd(sd)
-        found = []
+        pulse, other = [], []
         for d in sd.query_devices():
             if d.get("max_input_channels", 0) <= 0:
+                continue
+            name = d["name"]
+            if name.lower().endswith(".monitor") or name == "Default Source":
                 continue
             try:
                 api = sd.query_hostapis(d["hostapi"])["name"]
             except Exception:
                 api = "?"
-            name = d["name"]
-            pref = (api in ("PulseAudio", "PipeWire")
-                    or "pipewire" in name.lower() or "pulse" in name.lower())
             dev_id = f"{name}, {api}" if api != "?" else name
-            found.append((not pref, (dev_id, f"{name} ({api})")))
-        found.sort(key=lambda x: x[0])
-        return default + [e for _, e in found]
+            (pulse if api == "PulseAudio" else other).append((dev_id, _friendly(name)))
+        found = pulse or other
+        if saved and saved not in [i for i, _ in found]:
+            found.append((saved, f"{saved.split(',')[0]} (not connected)"))
+        return default + found
     except Exception:
         return default
 
