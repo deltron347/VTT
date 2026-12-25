@@ -324,3 +324,63 @@ class NativeRateTest(unittest.TestCase):
         r = audio.Recorder(sd=sd)
         r.start()
         self.assertEqual(sd.streams[0].kw["samplerate"], 16000)
+
+
+class FileRecorderTest(unittest.TestCase):
+    def run_take(self, sd, blocks):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sub" / "t.wav"
+            levels_seen = []
+            rec = audio.FileRecorder(path=path, on_level=lambda r, p: levels_seen.append(p), sd=sd)
+            rec.start()
+            cb = sd.streams[0].kw["callback"]
+            for b in blocks:
+                cb(b.reshape(-1, 1), len(b), None, None)
+            out, secs = rec.stop()
+            data, rate = audio.read_wav(path)
+            return rec, out, secs, data, rate, levels_seen, sd.streams[0]
+
+    def test_writes_native_rate_wav(self):
+        sd = FakeSD(native=44100)
+        blocks = [np.full(4410, 0.5, np.float32), np.full(4410, -0.25, np.float32)]
+        rec, out, secs, data, rate, lv, stream = self.run_take(sd, blocks)
+        self.assertEqual(rate, 44100)
+        self.assertEqual(stream.kw["samplerate"], 44100)
+        self.assertAlmostEqual(secs, 0.2, places=3)
+        self.assertEqual(len(data), 8820)
+        self.assertAlmostEqual(float(data[0]), 0.5, places=3)
+        self.assertAlmostEqual(float(data[-1]), -0.25, places=3)
+        self.assertTrue(stream.stopped and stream.closed)
+        self.assertEqual(len(lv), 2)
+
+    def test_prefers_48k(self):
+        sd = FakeSD()
+        sd.check_input_settings = lambda **kw: None
+        rec, *_ = self.run_take(sd, [np.zeros(480, np.float32)])
+        self.assertEqual(rec.samplerate, 48000)
+
+    def test_failed_start_removes_file(self):
+        import tempfile
+        from pathlib import Path
+        sd = FakeSD()
+        FakeStream.start_exc = RuntimeError("busy")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "t.wav"
+                with self.assertRaises(RuntimeError):
+                    audio.FileRecorder(path=path, sd=sd).start()
+                self.assertFalse(path.exists())
+                self.assertTrue(sd.streams[0].closed)
+        finally:
+            FakeStream.start_exc = None
+
+    def test_new_recording_path_never_overwrites(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            a = audio.new_recording_path(tmp)
+            a.touch()
+            b = audio.new_recording_path(tmp)
+            self.assertNotEqual(a, b)
+            self.assertTrue(a.name.startswith("voice-") and a.suffix == ".wav")

@@ -209,3 +209,151 @@ class Recorder:
 
 def play(samples, samplerate: int = 16000, sd=None) -> None:
     _sd(sd).play(samples, samplerate)
+
+
+# ---- keeping a take as an audio file -------------------------------------------------------
+# VTT's own dictation capture is 16 kHz mono because that is what speech recognition wants. A
+# kept recording is for listening, so FileRecorder captures at the device's own rate (48 kHz
+# on PipeWire) and streams 16-bit PCM straight to a WAV file: no downsampling, and a long take
+# never builds up in memory.
+
+def read_wav(path):
+    """Return (mono float32 samples, samplerate) from a 16-bit PCM WAV file."""
+    import wave
+    with wave.open(str(path), "rb") as w:
+        rate, ch, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        raw = w.readframes(w.getnframes())
+    if width != 2:
+        raise ValueError("only 16-bit WAV files are supported")
+    data = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    if ch > 1:
+        data = data.reshape(-1, ch).mean(axis=1)
+    return data, rate
+
+
+def new_recording_path(directory, now=None):
+    """A fresh, sortable file name like voice-2026-12-25_14-30-05.wav (never overwrites)."""
+    import time
+    from pathlib import Path
+    stamp = time.strftime("%Y-%m-%d_%H-%M-%S", now or time.localtime())
+    base = Path(directory) / f"voice-{stamp}"
+    path, n = base.with_suffix(".wav"), 2
+    while path.exists():
+        path = Path(f"{base}-{n}.wav")
+        n += 1
+    return path
+
+
+def _pcm16(block: np.ndarray) -> bytes:
+    return (np.clip(block, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+
+class FileRecorder:
+    """Records one input device to a WAV file at the device's native rate (mono)."""
+
+    PREFERRED_RATE = 48000
+
+    def __init__(self, device: str = "", path=None, on_level=None, sd=None):
+        self.device = device
+        self.path = path
+        self.on_level = on_level
+        self.samplerate = 0
+        self.frames = 0
+        self.running = False
+        self.error = None
+        self._sd = sd
+        self._stream = None
+        self._queue = None
+        self._thread = None
+
+    def _open_rate(self, sd) -> int:
+        device = self.device or None
+        check = getattr(sd, "check_input_settings", None)
+        if check is None:
+            return self.PREFERRED_RATE
+        try:
+            check(device=device, samplerate=self.PREFERRED_RATE, channels=1, dtype="float32")
+            return self.PREFERRED_RATE
+        except Exception:
+            return int(sd.query_devices(device, "input")["default_samplerate"])
+
+    def _callback(self, indata, frames, time_info, status):
+        block = indata[:, 0].copy()
+        self._queue.put(block)
+        if self.on_level is not None:
+            try:
+                self.on_level(*levels(block))
+            except Exception:
+                pass
+
+    def _write(self, wav) -> None:
+        try:
+            while True:
+                block = self._queue.get()
+                if block is None:
+                    return
+                wav.writeframes(_pcm16(block))
+                self.frames += len(block)
+        except Exception as e:  # disk full, folder removed...
+            self.error = e
+            while self._queue.get() is not None:  # keep draining so the audio callback never blocks
+                pass
+        finally:
+            wav.close()
+
+    def start(self) -> None:
+        import queue
+        import wave
+        from pathlib import Path
+        if self.running:
+            return
+        sd = _sd(self._sd)
+        self.samplerate = self._open_rate(sd)
+        path = Path(self.path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        wav = wave.open(str(path), "wb")
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(self.samplerate)
+        self._queue = queue.Queue()
+        self.frames, self.error = 0, None
+        try:
+            self._stream = sd.InputStream(
+                samplerate=self.samplerate, channels=1, dtype="float32",
+                device=self.device or None, callback=self._callback)
+            self._stream.start()
+        except BaseException:
+            stream, self._stream = self._stream, None
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+            wav.close()
+            path.unlink(missing_ok=True)
+            raise
+        self._thread = threading.Thread(target=self._write, args=(wav,), daemon=True,
+                                        name="vtt-file-recorder")
+        self._thread.start()
+        self.running = True
+
+    @property
+    def seconds(self) -> float:
+        return self.frames / self.samplerate if self.samplerate else 0.0
+
+    def stop(self):
+        """Finish the file. Returns (path, seconds); raises if writing failed."""
+        stream, self._stream = self._stream, None
+        self.running = False
+        if stream is not None:
+            try:
+                stream.stop()
+            finally:
+                stream.close()
+        if self._thread is not None:
+            self._queue.put(None)
+            self._thread.join()
+            self._thread = None
+        if self.error is not None:
+            raise self.error
+        return self.path, self.seconds
