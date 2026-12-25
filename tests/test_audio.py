@@ -131,8 +131,9 @@ class InputDevicesTest(unittest.TestCase):
         res = audio.input_devices(sd=sd)
         self.assertEqual(res[0], ("", "System default (PipeWire)"))
         # sounddevice matches "name, host API" exactly; a bare name can be ambiguous
-        self.assertEqual(res[1][0], "pipewire, ALSA")
-        self.assertEqual(res[2], ("hw:0, ALSA", "hw:0 (ALSA)"))
+        # (no PulseAudio view here, so every non-monitor input is kept)
+        self.assertEqual(res[1], ("hw:0, ALSA", "hw:0"))
+        self.assertEqual(res[2][0], "pipewire, ALSA")
         self.assertEqual(len(res), 3)
 
     def test_pipewire_list_is_short(self):
