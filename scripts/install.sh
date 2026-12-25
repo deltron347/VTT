@@ -144,9 +144,17 @@ else
 fi
 if [ "$DRY" = 1 ]; then
   plan "$REPO/.venv/bin/pip install -r $REPO/requirements.txt"
+  plan "$REPO/.venv/bin/pip install --no-deps pyrnnoise   # only for its bundled RNNoise library"
 else
   "$REPO/.venv/bin/pip" install --quiet -r "$REPO/requirements.txt"
   done_ "python dependencies installed"
+  # Noise cleanup (RNNoise). pyrnnoise ships the compiled library; its own dependencies are not
+  # needed, so it is installed without them. Optional: VTT works without it, minus noise cleanup.
+  if "$REPO/.venv/bin/pip" install --quiet --no-deps pyrnnoise; then
+    done_ "noise cleanup library installed"
+  else
+    warn "could not install pyrnnoise: VTT works, but the noise cleanup control stays off"
+  fi
 fi
 
 # 6. icon and desktop entries

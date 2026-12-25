@@ -54,7 +54,8 @@ class FakeSD:
         return s
 
     def query_hostapis(self, i=None):
-        return {"name": "ALSA"}
+        apis = getattr(self, "apis", None)
+        return {"name": apis[i] if apis else "ALSA"}
 
     def play(self, samples, samplerate=None):
         self.played.append((samples, samplerate))
@@ -130,9 +131,34 @@ class InputDevicesTest(unittest.TestCase):
         res = audio.input_devices(sd=sd)
         self.assertEqual(res[0], ("", "System default (PipeWire)"))
         # sounddevice matches "name, host API" exactly; a bare name can be ambiguous
-        self.assertEqual(res[1][0], "pipewire, ALSA")
-        self.assertEqual(res[2], ("hw:0, ALSA", "hw:0 (ALSA)"))
+        # (no PulseAudio view here, so every non-monitor input is kept)
+        self.assertEqual(res[1], ("hw:0, ALSA", "hw:0"))
+        self.assertEqual(res[2][0], "pipewire, ALSA")
         self.assertEqual(len(res), 3)
+
+    def test_pipewire_list_is_short(self):
+        sd = FakeSD([
+            {"name": "default", "max_input_channels": 128, "hostapi": 0},
+            {"name": "VMic (Clean)", "max_input_channels": 1, "hostapi": 1},
+            {"name": "haruna", "max_input_channels": 2, "hostapi": 1},
+            {"name": "Default Source", "max_input_channels": 32, "hostapi": 2},
+            {"name": "vmic_clean", "max_input_channels": 1, "hostapi": 2},
+            {"name": "alsa_input.pci-1.analog-stereo", "max_input_channels": 2, "hostapi": 2},
+            {"name": "alsa_output.pci-1.analog-stereo.monitor", "max_input_channels": 2, "hostapi": 2},
+            {"name": "bluez_input.AA:BB", "max_input_channels": 1, "hostapi": 2},
+        ])
+        sd.apis = ["ALSA", "JACK", "PulseAudio"]
+        res = audio.input_devices(sd=sd)
+        self.assertEqual([i for i, _ in res],
+                         ["", "alsa_input.pci-1.analog-stereo, PulseAudio",
+                          "bluez_input.AA:BB, PulseAudio"])
+        self.assertEqual(res[2][1], "Bluetooth headset mic")
+
+    def test_saved_missing_device_kept(self):
+        sd = FakeSD([{"name": "vmic_clean", "max_input_channels": 1, "hostapi": 0}])
+        sd.apis = ["PulseAudio"]
+        res = audio.input_devices(sd=sd, saved="gone, PulseAudio")
+        self.assertEqual(res[-1], ("gone, PulseAudio", "gone (not listed)"))
 
     def test_error(self):
         self.assertEqual(audio.input_devices(sd=FakeSD(fail=True)),
@@ -298,3 +324,136 @@ class NativeRateTest(unittest.TestCase):
         r = audio.Recorder(sd=sd)
         r.start()
         self.assertEqual(sd.streams[0].kw["samplerate"], 16000)
+
+
+class FileRecorderTest(unittest.TestCase):
+    def run_take(self, sd, blocks):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sub" / "t.wav"
+            levels_seen = []
+            rec = audio.FileRecorder(path=path, on_level=lambda r, p: levels_seen.append(p), sd=sd)
+            rec.start()
+            cb = sd.streams[0].kw["callback"]
+            for b in blocks:
+                cb(b.reshape(-1, 1), len(b), None, None)
+            out, secs = rec.stop()
+            data, rate = audio.read_wav(path)
+            return rec, out, secs, data, rate, levels_seen, sd.streams[0]
+
+    def test_writes_native_rate_wav(self):
+        sd = FakeSD(native=44100)
+        blocks = [np.full(4410, 0.5, np.float32), np.full(4410, -0.25, np.float32)]
+        rec, out, secs, data, rate, lv, stream = self.run_take(sd, blocks)
+        self.assertEqual(rate, 44100)
+        self.assertEqual(stream.kw["samplerate"], 44100)
+        self.assertAlmostEqual(secs, 0.2, places=3)
+        self.assertEqual(len(data), 8820)
+        self.assertAlmostEqual(float(data[0]), 0.5, places=3)
+        self.assertAlmostEqual(float(data[-1]), -0.25, places=3)
+        self.assertTrue(stream.stopped and stream.closed)
+        self.assertEqual(len(lv), 2)
+
+    def test_prefers_48k(self):
+        sd = FakeSD()
+        sd.check_input_settings = lambda **kw: None
+        rec, *_ = self.run_take(sd, [np.zeros(480, np.float32)])
+        self.assertEqual(rec.samplerate, 48000)
+
+    def test_failed_start_removes_file(self):
+        import tempfile
+        from pathlib import Path
+        sd = FakeSD()
+        FakeStream.start_exc = RuntimeError("busy")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "t.wav"
+                with self.assertRaises(RuntimeError):
+                    audio.FileRecorder(path=path, sd=sd).start()
+                self.assertFalse(path.exists())
+                self.assertTrue(sd.streams[0].closed)
+        finally:
+            FakeStream.start_exc = None
+
+    def test_new_recording_path_never_overwrites(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            a = audio.new_recording_path(tmp)
+            a.touch()
+            b = audio.new_recording_path(tmp)
+            self.assertNotEqual(a, b)
+            self.assertTrue(a.name.startswith("voice-") and a.suffix == ".wav")
+
+
+class HalveChain:
+    def process(self, block):
+        return block * 0.5
+
+
+class VoiceChainHookTest(unittest.TestCase):
+    def test_recorder_runs_chain_at_48k_and_reports_both_levels(self):
+        sd = FakeSD(native=48000)
+        rates, raw, proc = [], [], []
+        r = audio.Recorder(on_level=lambda a, b: proc.append(b), sd=sd)
+        r.processor_factory = lambda rate: (rates.append(rate), HalveChain())[1]
+        r.on_raw_level = lambda a, b: raw.append(b)
+        r.start()
+        self.assertEqual(rates, [48000])
+        self.assertEqual(sd.streams[0].kw["samplerate"], 48000)
+        sd.streams[0].kw["callback"](np.full((4800, 1), 0.5, np.float32), 4800, None, None)
+        out = r.stop()
+        self.assertEqual(len(out), 1600)  # 48 kHz resampled to the usual 16 kHz
+        self.assertAlmostEqual(float(np.median(out)), 0.25, places=2)
+        self.assertGreater(raw[0], proc[0] + 5)
+
+    def test_recorder_without_chain_still_opens_at_16k(self):
+        sd = FakeSD()
+        r = audio.Recorder(sd=sd)
+        r.start()
+        self.assertEqual(sd.streams[0].kw["samplerate"], 16000)
+
+    def test_broken_chain_falls_back_to_the_original_sound(self):
+        class Boom:
+            def process(self, block):
+                raise RuntimeError("x")
+        sd = FakeSD(native=48000)
+        r = audio.Recorder(sd=sd)
+        r.processor_factory = lambda rate: Boom()
+        r.start()
+        cb = sd.streams[0].kw["callback"]
+        cb(np.full((480, 1), 0.5, np.float32), 480, None, None)
+        cb(np.full((480, 1), 0.5, np.float32), 480, None, None)
+        out = r.stop()
+        self.assertAlmostEqual(float(np.median(out)), 0.5, places=2)
+
+    def test_file_recorder_saves_processed_and_original(self):
+        import tempfile
+        from pathlib import Path
+        sd = FakeSD(native=48000)
+        with tempfile.TemporaryDirectory() as tmp:
+            path, raw = Path(tmp) / "a.wav", Path(tmp) / "a-original.wav"
+            rec = audio.FileRecorder(path=path, sd=sd)
+            rec.raw_path = raw
+            rec.processor_factory = lambda rate: HalveChain()
+            rec.start()
+            sd.streams[0].kw["callback"](np.full((480, 1), 0.5, np.float32), 480, None, None)
+            rec.stop()
+            clean, _ = audio.read_wav(path)
+            orig, _ = audio.read_wav(raw)
+        self.assertAlmostEqual(float(clean[0]), 0.25, places=3)
+        self.assertAlmostEqual(float(orig[0]), 0.5, places=3)
+
+
+class Wav24Test(unittest.TestCase):
+    def test_24_bit_round_trip_is_exact_to_24_bits(self):
+        import tempfile
+        x = np.array([0.0, 0.5, -0.5, 0.999, -1.0, 1e-6], np.float32)
+        with tempfile.TemporaryDirectory() as d:
+            p = audio.write_wav(d + "/a.wav", x, 48000)
+            y, rate = audio.read_wav(p)
+            import wave
+            with wave.open(str(p)) as w:
+                self.assertEqual(w.getsampwidth(), 3)
+        self.assertEqual(rate, 48000)
+        self.assertLess(float(np.max(np.abs(y - x))), 2e-7 + 1e-7)

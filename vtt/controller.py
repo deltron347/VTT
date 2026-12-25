@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from . import autostart, config, history, models, ptt, wer
+from . import autostart, config, history, models, monitor, paths, ptt, vmic, voice, wer
 from .models import ModelMissing
 
 log = logging.getLogger(__name__)
@@ -33,7 +33,26 @@ def portaudio_problem(importer=None) -> Optional[str]:
     return None
 
 
+def _file_recorder(device, path, on_level):
+    from . import audio
+    return audio.FileRecorder(device=device, path=path, on_level=on_level)
+
+
+def _voice_test_recorder(device, on_level):
+    from . import audio
+    return audio.Recorder(device=device, samplerate=audio.VOICE_RATE, on_level=on_level)
+
+
+def _shared_mic(device, chain_factory):
+    return vmic.SharedMic(device, chain_factory)
+
+
+def _monitor(device, chain_factory):
+    return monitor.Monitor(device, chain_factory)
+
+
 class Controller(QObject):
+    monitor_changed = Signal(bool)
     state_changed = Signal(str)
     transcribed = Signal(str, float)
     message = Signal(str)
@@ -60,6 +79,13 @@ class Controller(QObject):
         self.engine = engine
         self.worker = worker
         self.recorder_factory = recorder_factory
+        self.voice_test_recorder_factory = _voice_test_recorder  # (device, on_level) -> 48 kHz Recorder
+        self.shared_mic_factory = _shared_mic                    # (device, chain_factory) -> SharedMic
+        self._shared = None
+        self.monitor_factory = _monitor
+        self._monitor = None  # never saved in the config: monitoring is off at every start
+        self.file_recorder_factory = _file_recorder  # (device, path, on_level) -> FileRecorder
+        self._recordings_dir_override = None  # tests
         self.output = output
         self.sound_player = sound_player
         self._run = runner
@@ -155,6 +181,100 @@ class Controller(QObject):
             except Exception:
                 pass
 
+    # ---- voice chain ------------------------------------------------------
+    def voice_factory(self, purpose: str, cfg=None):
+        """A function (samplerate) -> VoiceChain for "record", "dictation" or "share", or None when
+        that use is switched off. A chain that cannot be built (a missing library) is reported once
+        and the audio is then simply left as it is."""
+        settings = voice.settings_for(cfg or self.cfg, purpose)
+        if settings is None:
+            return None
+
+        def make(rate: int):
+            try:
+                chain = voice.VoiceChain(settings, rate)
+            except Exception as e:
+                log.warning("voice chain unavailable: %s", e)
+                self._call.emit(lambda _r: self._say(f"Voice cleanup unavailable: {e}"), None)
+                return None
+            if settings.noise and not chain.noise_cleanup_active and purpose != "dictation":
+                self._call.emit(lambda _r: self._say(
+                    "Noise cleanup is not installed: run scripts/install.sh"), None)
+            return chain
+        return make
+
+    @property
+    def recordings_dir(self) -> Path:
+        """The folder takes are saved in (from Settings, default /media/narration)."""
+        if self._recordings_dir_override is not None:
+            return self._recordings_dir_override
+        return Path(self.cfg.recordings_dir or paths.DEFAULT_RECORDINGS)
+
+    @recordings_dir.setter
+    def recordings_dir(self, value) -> None:
+        self._recordings_dir_override = Path(value)
+
+    def usable_recordings_dir(self):
+        """(folder, note). If the chosen folder cannot be written (drive not mounted, no
+        permission) the take goes to ~/Music/Narration instead and `note` says why."""
+        want = self.recordings_dir
+        if paths.writable_dir(want):
+            return want, ""
+        fb = paths.fallback_recordings_dir()
+        paths.writable_dir(fb)
+        return fb, f"{want} is not available (not mounted, or no permission), so this take was saved in {fb}"
+
+    @property
+    def monitoring(self) -> bool:
+        return self._monitor is not None
+
+    def set_monitor(self, on: bool) -> None:
+        """Hear your processed voice in the headphones (never recorded, off at every start)."""
+        if on and self._monitor is None:
+            mon = self.monitor_factory(self.cfg.input_device, self.voice_factory("share"))
+            try:
+                mon.start()
+            except Exception as e:
+                self._say(f"Monitor could not start: {e}")
+                self.monitor_changed.emit(False)
+                return
+            self._monitor = mon
+        elif not on and self._monitor is not None:
+            self._monitor.stop()
+            self._monitor = None
+        self.monitor_changed.emit(self.monitoring)
+
+    def share_status(self) -> str:
+        if not self.cfg.voice_share:
+            return ""
+        if self._shared is not None and self._shared.running:
+            return "On: other apps can pick \"VTT Microphone\" (only while VTT is running)."
+        return "Could not start: " + (self._share_error or "unknown")
+
+    _share_error = ""
+
+    def sync_shared_mic(self, restart: bool = False) -> None:
+        """Make the shared microphone match the settings (start, stop or rebuild it)."""
+        want = self.cfg.voice_share and self.voice_factory("share") is not None
+        if self._shared is not None and (not want or restart):
+            self._shared.stop()
+            self._shared = None
+        if want and self._shared is None:
+            mic = self.shared_mic_factory(self.cfg.input_device, self.voice_factory("share"))
+            try:
+                mic.start()
+            except Exception as e:
+                log.warning("shared microphone failed: %s", e)
+                self._share_error = str(e)
+                self._shared = None
+                self._say(f"VTT Microphone could not start: {e}")
+                return
+            self._shared = mic
+            self._share_error = ""
+
+    def attach_voice(self, rec, purpose: str) -> None:
+        rec.processor_factory = self.voice_factory(purpose)
+
     # ---- dictation ------------------------------------------------------
     @Slot(str)
     def on_ptt(self, action: str) -> None:
@@ -193,6 +313,7 @@ class Controller(QObject):
         try:
             rec = self.recorder_factory(self.cfg.input_device, self.on_level)
             rec.max_seconds = self.cfg.max_seconds
+            self.attach_voice(rec, "dictation")
             self.about_to_record.emit()
             # The 80 ms beep starts first and may still be playing when the stream opens, so
             # it can be recorded; it is a tone, not speech, and the VAD filter
@@ -366,6 +487,15 @@ class Controller(QObject):
                 self._say(f"Could not change autostart: {e}")
         if cfg.paused != old.paused:
             self.paused_changed.emit(cfg.paused)
+        if (cfg.voice_share != old.voice_share or cfg.input_device != old.input_device
+                or (cfg.voice_share and voice.settings_from_config(cfg) != voice.settings_from_config(old))
+                or cfg.voice_preset != old.voice_preset):
+            self.sync_shared_mic(restart=cfg.voice_share and old.voice_share)
+        if self._monitor is not None and (
+                cfg.input_device != old.input_device
+                or voice.settings_for(cfg, "share") != voice.settings_for(old, "share")):
+            self.set_monitor(False)
+            self.set_monitor(True)
         self.config_changed.emit()
 
     def load_model(self, name: Optional[str] = None) -> None:
@@ -402,7 +532,7 @@ class Controller(QObject):
     def input_devices(self) -> list:
         if self._device_lister is None:
             from . import audio
-            return audio.input_devices()
+            return audio.input_devices(saved=self.cfg.input_device)
         return self._device_lister()
 
     def attach_hotkey(self, listener) -> None:
@@ -476,6 +606,10 @@ class Controller(QObject):
             if self.hotkey.is_alive():
                 self.hotkey.join(timeout=1.0)
         self._take_audio()
+        if self._shared is not None:
+            self._shared.stop()
+            self._shared = None
+        self.set_monitor(False)
         for w in (self.worker, self.output_worker):
             stop = getattr(w, "stop", None)
             if stop is not None:
