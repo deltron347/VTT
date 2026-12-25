@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QGroup
                                QWidget)
 
 from vtt import audio, rnnoise, voice
+from vtt.gui import MONITOR_HINT, make_monitor_button
 
 TEST_SECONDS = 5
 METER_FLOOR = -60.0
@@ -85,7 +86,13 @@ class VoiceTab(QWidget):
             self.preset.addItem(label, key)
         self.preset.addItem("Custom (your own settings)", "custom")
         top.addWidget(self.preset, 1)
+        self.monitor = make_monitor_button(controller)
+        top.addWidget(self.monitor)
         outer.addLayout(top)
+        mh = QLabel(MONITOR_HINT)
+        mh.setStyleSheet(HELP_STYLE)
+        mh.setWordWrap(True)
+        outer.addWidget(mh)
 
         grid = QGridLayout()
         grid.setColumnStretch(1, 1)
@@ -93,18 +100,28 @@ class VoiceTab(QWidget):
                          lambda v: f"{v:+d} dB",
                          "Makes your voice louder or quieter in software. Use \"Set level for me\" "
                          "below to pick a good value from a test take.")
-        self.noise = _Row(grid, 1, "Noise cleanup", 0, 100, _amount,
+        self.noise = _Row(grid, 1, "Noise suppression", 0, 100, _amount,
                           "Removes steady background noise such as fans and room hiss, using a small "
-                          "neural network (RNNoise). Higher is cleaner but can sound slightly processed.")
+                          "neural network (RNNoise). Off at 0; higher is cleaner but can sound slightly "
+                          "processed.")
         self.gate = _Row(grid, 2, "Noise gate", 0, 100, _amount,
                          "Turns the sound down between words. Raise it until the room goes quiet "
                          "when you stop talking; too high and word endings get cut off.")
-        self.clarity = _Row(grid, 3, "Clarity", 0, 100, _amount,
-                            "A little extra brightness for consonants and less boxiness, so speech "
-                            "is easier to understand.")
-        self.compress = _Row(grid, 4, "Compression", 0, 100, _amount,
+        db = lambda v: f"{v:+d} dB"  # noqa: E731
+        self.eq_low = _Row(grid, 3, "EQ low", -12, 12, db,
+                           "Body and warmth (below about 120 Hz). Lower it if the voice sounds boomy "
+                           "or close to the mic.")
+        self.eq_mid = _Row(grid, 4, "EQ mid", -12, 12, db,
+                           "Presence around 1 kHz. Cut a little if the voice sounds boxy or nasal.")
+        self.eq_high = _Row(grid, 5, "EQ high", -12, 12, db,
+                            "Air and consonants (above about 6 kHz). Raise for crispness, lower if "
+                            "S sounds are harsh.")
+        self.compress = _Row(grid, 6, "Compression", 0, 100, _amount,
                              "Evens out loud and soft words so you do not have to keep adjusting. "
                              "A safety limiter always stops peaks from clipping.")
+        self.saturation = _Row(grid, 7, "Saturation", 0, 100, _amount,
+                               "Optional subtle tape-style warmth. Keep it low; it rounds the loudest "
+                               "peaks and adds a little richness.")
         self.rumble = QCheckBox("Cut low rumble (below 75 Hz): desk thumps, fan hum, breath pops")
         outer.addLayout(grid)
         outer.addWidget(self.rumble)
@@ -119,7 +136,7 @@ class VoiceTab(QWidget):
         self.for_record = QCheckBox("Recordings (Record tab)")
         self.keep_original = QCheckBox("Also keep the untouched take next to it (…-original.wav)")
         self.for_dictation = QCheckBox("Dictation (speech to text)")
-        self.dictation_denoise = QCheckBox("Dictation uses noise cleanup too (can lower accuracy; "
+        self.dictation_denoise = QCheckBox("Dictation uses noise suppression too (can lower accuracy; "
                                            "off is usually best)")
         self.share = QCheckBox("Other apps: offer it as a microphone called \"VTT Microphone\"")
         self.share_status = QLabel("")
@@ -176,7 +193,8 @@ class VoiceTab(QWidget):
         lay.addWidget(scroll)
 
         self._load_from_config()
-        for r in (self.gain, self.noise, self.gate, self.clarity, self.compress):
+        for r in (self.gain, self.noise, self.gate, self.eq_low, self.eq_mid, self.eq_high,
+                  self.compress, self.saturation):
             r.slider.valueChanged.connect(self._sliders_changed)
         self.rumble.toggled.connect(self._sliders_changed)
         self.preset.activated.connect(self._preset_chosen)
@@ -211,8 +229,11 @@ class VoiceTab(QWidget):
             self.gain.set(s.gain_db)
             self.noise.set(s.noise)
             self.gate.set(s.gate)
-            self.clarity.set(s.clarity)
+            self.eq_low.set(s.eq_low)
+            self.eq_mid.set(s.eq_mid)
+            self.eq_high.set(s.eq_high)
             self.compress.set(s.compress)
+            self.saturation.set(s.saturation)
             self.rumble.setChecked(s.rumble)
             i = self.preset.findData(cfg.voice_preset)
             self.preset.setCurrentIndex(max(i, 0))
@@ -228,14 +249,15 @@ class VoiceTab(QWidget):
     def _enable_states(self) -> None:
         off = self.c.cfg.voice_preset == "off"
         have_nr = rnnoise.available()
-        for r in (self.gain, self.gate, self.clarity, self.compress):
+        for r in (self.gain, self.gate, self.eq_low, self.eq_mid, self.eq_high,
+                  self.compress, self.saturation):
             r.setEnabled(not off)
         self.noise.setEnabled(not off and have_nr)
         self.rumble.setEnabled(not off)
         self.dictation_denoise.setEnabled(have_nr and self.for_dictation.isChecked())
         self.keep_original.setEnabled(self.for_record.isChecked())
         self.noise_note.setText(
-            "" if have_nr else "Noise cleanup is not installed: run scripts/install.sh again "
+            "" if have_nr else "Noise suppression is not installed: run scripts/install.sh again "
                                "(it adds the small RNNoise library).")
         self.share_status.setText(self.c.share_status())
 
@@ -246,7 +268,9 @@ class VoiceTab(QWidget):
     def _settings_from_widgets(self) -> voice.VoiceSettings:
         return voice.VoiceSettings(self.gain.slider.value(), self.noise.slider.value(),
                                    self.rumble.isChecked(), self.gate.slider.value(),
-                                   self.clarity.slider.value(), self.compress.slider.value())
+                                   self.eq_low.slider.value(), self.eq_mid.slider.value(),
+                                   self.eq_high.slider.value(), self.compress.slider.value(),
+                                   self.saturation.slider.value())
 
     def _sliders_changed(self, *_a) -> None:
         if self._loading:

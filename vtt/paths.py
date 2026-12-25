@@ -33,6 +33,19 @@ def ydotool_socket(env: Mapping[str, str] = os.environ) -> str:
     return f"{rt}/vtt-ydotool.sock"  # own name: never shares the distro ydotoold's socket
 
 
-def recordings_dir(env: Mapping[str, str] = os.environ) -> Path:
-    """Where kept recordings go: ~/Music/VTT Recordings (easy to find, and importable in a DAW)."""
-    return _home(env) / "Music" / "VTT Recordings"
+DEFAULT_RECORDINGS = "/media/narration"
+
+
+def fallback_recordings_dir(env: Mapping[str, str] = os.environ) -> Path:
+    """Used when the chosen folder is missing or not writable, so a take is never lost."""
+    return _home(env) / "Music" / "Narration"
+
+
+def writable_dir(path) -> bool:
+    """True if `path` exists (or can be created) and this user can write into it."""
+    p = Path(path)
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return False
+    return os.access(p, os.W_OK | os.X_OK)

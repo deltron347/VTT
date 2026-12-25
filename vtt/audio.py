@@ -250,21 +250,56 @@ def play(samples, samplerate: int = 16000, sd=None) -> None:
     _sd(sd).play(samples, samplerate)
 
 
+def stop_playback(sd=None) -> None:
+    _sd(sd).stop()
+
+
+def list_recordings(directory) -> list:
+    """Kept takes in `directory`, newest first, as dicts. Reads only WAV headers (fast)."""
+    import wave
+    from pathlib import Path
+    out = []
+    try:
+        files = [p for p in Path(directory).glob("*.wav") if not p.stem.endswith("-original")]
+    except OSError:
+        return []
+    for p in files:
+        try:
+            st = p.stat()
+            with wave.open(str(p), "rb") as w:
+                secs = w.getnframes() / w.getframerate()
+                rate, width = w.getframerate(), w.getsampwidth()
+        except (OSError, wave.Error, EOFError, ZeroDivisionError):
+            continue
+        orig = original_path(p)
+        out.append({"path": p, "seconds": secs, "bytes": st.st_size, "rate": rate,
+                    "bits": width * 8, "mtime": st.st_mtime,
+                    "original": orig if orig.exists() else None})
+    out.sort(key=lambda r: r["mtime"], reverse=True)
+    return out
+
+
 # ---- keeping a take as an audio file -------------------------------------------------------
 # VTT's own dictation capture is 16 kHz mono because that is what speech recognition wants. A
 # kept recording is for listening, so FileRecorder captures at the device's own rate (48 kHz
-# on PipeWire) and streams 16-bit PCM straight to a WAV file: no downsampling, and a long take
+# on PipeWire) and streams 24-bit PCM straight to a WAV file: no downsampling, and a long take
 # never builds up in memory.
 
 def read_wav(path):
-    """Return (mono float32 samples, samplerate) from a 16-bit PCM WAV file."""
+    """Return (mono float32 samples, samplerate) from a 16- or 24-bit PCM WAV file."""
     import wave
     with wave.open(str(path), "rb") as w:
         rate, ch, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
         raw = w.readframes(w.getnframes())
-    if width != 2:
-        raise ValueError("only 16-bit WAV files are supported")
-    data = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    if width == 2:
+        data = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    elif width == 3:
+        b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+        v = (b[:, 0].astype(np.int32) | (b[:, 1].astype(np.int32) << 8)
+             | (b[:, 2].astype(np.int8).astype(np.int32) << 16))
+        data = v.astype(np.float32) / 8388608.0
+    else:
+        raise ValueError("only 16- and 24-bit WAV files are supported")
     if ch > 1:
         data = data.reshape(-1, ch).mean(axis=1)
     return data, rate
@@ -291,9 +326,9 @@ def write_wav(path, samples, samplerate: int):
     path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1)
-        w.setsampwidth(2)
+        w.setsampwidth(3)
         w.setframerate(samplerate)
-        w.writeframes(_pcm16(np.asarray(samples, dtype=np.float32)))
+        w.writeframes(_pcm24(np.asarray(samples, dtype=np.float32)))
     return path
 
 
@@ -306,6 +341,12 @@ def original_path(path):
 
 def _pcm16(block: np.ndarray) -> bytes:
     return (np.clip(block, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+
+def _pcm24(block: np.ndarray) -> bytes:
+    """24-bit little-endian PCM: 144 dB of range, which is more than any microphone delivers."""
+    v = np.rint(np.clip(block, -1.0, 1.0) * 8388607.0).astype("<i4")
+    return v.view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
 
 
 class FileRecorder:
@@ -335,7 +376,7 @@ class FileRecorder:
         import wave
         wav = wave.open(str(path), "wb")
         wav.setnchannels(1)
-        wav.setsampwidth(2)
+        wav.setsampwidth(3)  # 24-bit: lossless for a 24-bit sound card, no dither or rounding noise
         wav.setframerate(self.samplerate)
         return wav
 
@@ -367,9 +408,9 @@ class FileRecorder:
                 if item is None:
                     return
                 block, raw = item
-                wav.writeframes(_pcm16(block))
+                wav.writeframes(_pcm24(block))
                 if raw_wav is not None and raw is not None:
-                    raw_wav.writeframes(_pcm16(raw))
+                    raw_wav.writeframes(_pcm24(raw))
                 self.frames += len(block)
         except Exception as e:  # disk full, folder removed...
             self.error = e

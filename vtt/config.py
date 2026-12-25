@@ -8,7 +8,8 @@ from pathlib import Path
 
 VOICE_PRESETS = ("narration", "dictation", "noisy", "natural", "off", "custom")
 _RANGES = {"max_seconds": (5, 1800), "voice_gain_db": (-12, 24), "voice_noise": (0, 100),
-           "voice_gate": (0, 100), "voice_clarity": (0, 100), "voice_compress": (0, 100)}
+           "voice_gate": (0, 100), "voice_eq_low": (-12, 12), "voice_eq_mid": (-12, 12),
+           "voice_eq_high": (-12, 12), "voice_compress": (0, 100), "voice_saturation": (0, 100)}
 MODELS = ("tiny", "base", "small", "medium", "large-v3-turbo", "large-v3")
 OUTPUT_MODES = ("auto-type", "clipboard")
 
@@ -24,15 +25,19 @@ class Config:
     output_mode: str = "auto-type"  # or "clipboard"
     input_device: str = ""  # "" = default
     paused: bool = False
+    recordings_dir: str = ""  # "" = /media/narration
     # Voice chain (see voice.py). The six numbers are the current slider positions; voice_preset
     # names the preset they came from ("custom" once edited, "off" = no processing at all).
     voice_preset: str = "narration"
-    voice_gain_db: int = 0
+    voice_gain_db: int = 6
     voice_noise: int = 70
     voice_rumble: bool = True
     voice_gate: int = 25
-    voice_clarity: int = 35
+    voice_eq_low: int = 1
+    voice_eq_mid: int = 0
+    voice_eq_high: int = 3
     voice_compress: int = 45
+    voice_saturation: int = 10
     voice_for_record: bool = True       # processed Record tab takes
     voice_keep_original: bool = True    # ...and also keep the untouched take next to it
     voice_for_dictation: bool = True    # processed dictation

@@ -443,3 +443,17 @@ class VoiceChainHookTest(unittest.TestCase):
             orig, _ = audio.read_wav(raw)
         self.assertAlmostEqual(float(clean[0]), 0.25, places=3)
         self.assertAlmostEqual(float(orig[0]), 0.5, places=3)
+
+
+class Wav24Test(unittest.TestCase):
+    def test_24_bit_round_trip_is_exact_to_24_bits(self):
+        import tempfile
+        x = np.array([0.0, 0.5, -0.5, 0.999, -1.0, 1e-6], np.float32)
+        with tempfile.TemporaryDirectory() as d:
+            p = audio.write_wav(d + "/a.wav", x, 48000)
+            y, rate = audio.read_wav(p)
+            import wave
+            with wave.open(str(p)) as w:
+                self.assertEqual(w.getsampwidth(), 3)
+        self.assertEqual(rate, 48000)
+        self.assertLess(float(np.max(np.abs(y - x))), 2e-7 + 1e-7)

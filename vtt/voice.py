@@ -10,10 +10,11 @@ voice sounds the same everywhere. Order matters, and each step is chosen for a r
   3. Noise cleanup  RNNoise (neural). Done BEFORE compression, because compression lifts quiet
                     sounds and would lift the noise with them.
   4. Noise gate     optional: turns what is left between words down further.
-  5. Clarity        a small lift around 3 kHz (where consonants live) and a small cut around
-                    300 Hz (where a voice gets boxy).
+  5. 3-band EQ      low shelf (120 Hz, body/warmth), mid (1 kHz, presence/boxiness) and high shelf
+                    (6 kHz, air and consonants), each +/- 12 dB.
   6. Compression    evens out loud and soft words, with automatic make-up gain.
-  7. Safety limiter always on, at -1 dBFS, so nothing can ever clip.
+  7. Saturation     optional, subtle tape-style warmth (a soft tanh curve blended in).
+  8. Safety limiter always on, at -1 dBFS, so nothing can ever clip.
 
 Audio runs at 48 kHz because that is what the sound server and RNNoise use.
 """
@@ -31,6 +32,7 @@ CEILING = 10 ** (LIMIT_DB / 20)
 LOOKAHEAD = int(RATE * 0.003)  # limiter look-ahead, samples
 
 GAIN_RANGE = (-12, 24)
+EQ_RANGE = (-12, 12)
 
 
 @dataclass(frozen=True)
@@ -39,21 +41,27 @@ class VoiceSettings:
     noise: int = 70         # noise cleanup strength, 0 (off) .. 100
     rumble: bool = True     # cut low rumble
     gate: int = 0           # noise gate amount, 0 (off) .. 100
-    clarity: int = 30       # presence lift, 0 .. 100
+    eq_low: int = 0         # dB, -12 .. +12 (shelf at 120 Hz)
+    eq_mid: int = 0         # dB, -12 .. +12 (bell at 1 kHz)
+    eq_high: int = 0        # dB, -12 .. +12 (shelf at 6 kHz)
     compress: int = 40      # compression amount, 0 (off) .. 100
+    saturation: int = 0     # warmth, 0 (off) .. 100
 
     def clamped(self) -> "VoiceSettings":
         c = lambda v, lo, hi: int(min(hi, max(lo, v)))
         return VoiceSettings(c(self.gain_db, *GAIN_RANGE), c(self.noise, 0, 100), bool(self.rumble),
-                             c(self.gate, 0, 100), c(self.clarity, 0, 100), c(self.compress, 0, 100))
+                             c(self.gate, 0, 100), c(self.eq_low, *EQ_RANGE), c(self.eq_mid, *EQ_RANGE),
+                             c(self.eq_high, *EQ_RANGE), c(self.compress, 0, 100),
+                             c(self.saturation, 0, 100))
 
 
 # Presets: (label, settings). "off" has no processing at all.
 PRESETS = {
-    "narration": ("Narration (clear, clean voice)", VoiceSettings(0, 70, True, 25, 35, 45)),
-    "dictation": ("Dictation (speech to text)", VoiceSettings(0, 0, True, 0, 0, 30)),
-    "noisy": ("Noisy room (stronger cleanup)", VoiceSettings(0, 100, True, 50, 30, 50)),
-    "natural": ("Natural (light touch)", VoiceSettings(0, 40, True, 0, 15, 20)),
+    # gain, noise, rumble, gate, eq low/mid/high, compress, saturation
+    "narration": ("Narration (clear, clean voice)", VoiceSettings(6, 70, True, 25, 1, 0, 3, 45, 10)),
+    "dictation": ("Dictation (speech to text)", VoiceSettings(6, 0, True, 0, 0, 0, 0, 30, 0)),
+    "noisy": ("Noisy room (stronger cleanup)", VoiceSettings(6, 100, True, 50, 0, 0, 2, 50, 0)),
+    "natural": ("Natural (light touch)", VoiceSettings(3, 40, True, 0, 0, 0, 1, 20, 0)),
     "off": ("Off (original sound)", None),
 }
 DEFAULT_PRESET = "narration"
@@ -80,6 +88,15 @@ def for_dictation(settings: VoiceSettings, denoise: bool) -> VoiceSettings:
     return dataclasses.replace(settings, noise=0, gate=0)
 
 
+def _saturate(x: np.ndarray, amount: float) -> np.ndarray:
+    """Soft tanh warmth. `amount` 0..1 sets both the drive and how much of it is blended in; the
+    curve is scaled so small signals keep their level (only peaks are rounded)."""
+    drive = 1.0 + 2.0 * amount
+    mix = 0.6 * amount
+    wet = np.tanh(x * drive) / drive
+    return ((1.0 - mix) * x + mix * wet).astype(np.float32, copy=False)
+
+
 def _board(plugins, pb):
     return pb.Pedalboard(plugins) if plugins else None
 
@@ -102,19 +119,25 @@ class VoiceChain:
         if s.gate:
             post.append(pb.NoiseGate(threshold_db=-70.0 + 0.50 * s.gate, ratio=2.0 + 0.08 * s.gate,
                                      attack_ms=2.0, release_ms=180.0))
-        if s.clarity:
-            post.append(pb.PeakFilter(cutoff_frequency_hz=300.0, gain_db=-0.02 * s.clarity, q=1.0))
-            post.append(pb.PeakFilter(cutoff_frequency_hz=3000.0, gain_db=0.04 * s.clarity, q=0.8))
+        if s.eq_low:
+            post.append(pb.LowShelfFilter(cutoff_frequency_hz=120.0, gain_db=float(s.eq_low), q=0.7))
+        if s.eq_mid:
+            post.append(pb.PeakFilter(cutoff_frequency_hz=1000.0, gain_db=float(s.eq_mid), q=0.7))
+        if s.eq_high:
+            post.append(pb.HighShelfFilter(cutoff_frequency_hz=6000.0, gain_db=float(s.eq_high), q=0.7))
         if s.compress:
             thr = -10.0 - 0.18 * s.compress
             ratio = 1.5 + 0.045 * s.compress
             post.append(pb.Compressor(threshold_db=thr, ratio=ratio, attack_ms=6.0, release_ms=120.0))
             post.append(pb.Gain(gain_db=-thr * (1.0 - 1.0 / ratio) * 0.5))  # make-up
+        self._sat = s.saturation / 100.0
         # A brick-wall limiter with a true ceiling and no automatic make-up gain. (pedalboard's plain
         # Limiter is a loudness maximizer: it boosts quiet signals, which would undo the settings.)
+        self._post = _board(post, pb)
+        post = []
         post.append(pb.BrickwallLimiter(ceiling_db=LIMIT_DB, release_ms=100.0, lookahead_ms=LOOKAHEAD * 1000.0 / RATE))
         self._pre = _board(pre, pb)
-        self._post = _board(post, pb)
+        self._limit = _board(post, pb)
         self.denoiser = denoiser
         if self.denoiser is None and s.noise and samplerate == rnnoise.RATE and rnnoise.available():
             self.denoiser = rnnoise.Denoiser(s.noise / 100.0)
@@ -132,7 +155,11 @@ class VoiceChain:
             x = self._pre(x, self.samplerate, reset=False)
         if self.denoiser is not None:
             x = self.denoiser.process(x)
-        x = self._post(x, self.samplerate, reset=False)
+        if self._post is not None:
+            x = self._post(x, self.samplerate, reset=False)
+        if self._sat:
+            x = _saturate(x, self._sat)
+        x = self._limit(x, self.samplerate, reset=False)
         if len(x) < n:  # the limiter's look-ahead swallows a few samples at the very start
             x = np.concatenate([np.zeros(n - len(x), np.float32), x])
         x = np.nan_to_num(np.asarray(x, dtype=np.float32), copy=False)
@@ -206,14 +233,16 @@ def suggest_gain(stats: Optional[dict], target_db: float = -20.0) -> Optional[in
 
 def settings_from_config(cfg) -> VoiceSettings:
     return VoiceSettings(cfg.voice_gain_db, cfg.voice_noise, cfg.voice_rumble, cfg.voice_gate,
-                         cfg.voice_clarity, cfg.voice_compress).clamped()
+                         cfg.voice_eq_low, cfg.voice_eq_mid, cfg.voice_eq_high, cfg.voice_compress,
+                         cfg.voice_saturation).clamped()
 
 
 def config_fields(settings: VoiceSettings) -> dict:
     """The Config field values that hold these settings (for dataclasses.replace)."""
     s = settings.clamped()
     return {"voice_gain_db": s.gain_db, "voice_noise": s.noise, "voice_rumble": s.rumble,
-            "voice_gate": s.gate, "voice_clarity": s.clarity, "voice_compress": s.compress}
+            "voice_gate": s.gate, "voice_eq_low": s.eq_low, "voice_eq_mid": s.eq_mid,
+            "voice_eq_high": s.eq_high, "voice_compress": s.compress, "voice_saturation": s.saturation}
 
 
 def settings_for(cfg, purpose: str) -> Optional[VoiceSettings]:

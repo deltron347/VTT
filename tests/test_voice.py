@@ -21,13 +21,14 @@ def rms_db(x):
     return 20 * np.log10(np.sqrt(np.mean(np.square(x, dtype=np.float64))) + 1e-9)
 
 
-OFF = voice.VoiceSettings(0, 0, False, 0, 0, 0)
+OFF = voice.VoiceSettings(0, 0, False, 0, 0, 0, 0, 0, 0)
 
 
 class SettingsTest(unittest.TestCase):
     def test_clamped(self):
-        s = voice.VoiceSettings(99, -5, True, 500, 101, -1).clamped()
-        self.assertEqual((s.gain_db, s.noise, s.gate, s.clarity, s.compress), (24, 0, 100, 100, 0))
+        s = voice.VoiceSettings(99, -5, True, 500, 40, -40, 13, -1, 900).clamped()
+        self.assertEqual((s.gain_db, s.noise, s.gate, s.eq_low, s.eq_mid, s.eq_high, s.compress,
+                          s.saturation), (24, 0, 100, 12, -12, 12, 0, 100))
 
     def test_presets_are_valid_and_matched(self):
         for name, (label, s) in voice.PRESETS.items():
@@ -35,11 +36,11 @@ class SettingsTest(unittest.TestCase):
             if s is not None:
                 self.assertEqual(s, s.clamped(), name)
                 self.assertEqual(voice.matching_preset(s), name)
-        self.assertEqual(voice.matching_preset(voice.VoiceSettings(7, 1, True, 2, 3, 4)), "custom")
+        self.assertEqual(voice.matching_preset(voice.VoiceSettings(7, 1, True, 2, 3, 4, 5, 6, 7)), "custom")
         self.assertIn(voice.DEFAULT_PRESET, voice.PRESETS)
 
     def test_dictation_drops_cleanup_unless_asked(self):
-        s = voice.VoiceSettings(3, 80, True, 40, 10, 20)
+        s = voice.VoiceSettings(3, 80, True, 40, 1, 2, 3, 20, 5)
         d = voice.for_dictation(s, denoise=False)
         self.assertEqual((d.noise, d.gate, d.gain_db, d.compress), (0, 0, 3, 20))
         self.assertEqual(voice.for_dictation(s, denoise=True), s)
@@ -59,7 +60,7 @@ class ChainTest(unittest.TestCase):
 
     def test_limiter_never_clips(self):
         x = np.clip(speechlike() * 20, -1, 1)
-        y = voice.VoiceChain(voice.VoiceSettings(24, 0, True, 0, 100, 100)).process_clip(x)
+        y = voice.VoiceChain(voice.VoiceSettings(24, 0, True, 0, 12, 12, 12, 100, 100)).process_clip(x)
         self.assertLessEqual(float(np.max(np.abs(y))), 10 ** (voice.LIMIT_DB / 20) + 0.01)
 
     def test_rumble_cut_removes_low_hum(self):
@@ -176,7 +177,7 @@ class ConfigBridgeTest(unittest.TestCase):
         self.assertEqual(self.cfg().voice_preset, voice.DEFAULT_PRESET)
 
     def test_round_trip(self):
-        s = voice.VoiceSettings(5, 10, False, 20, 30, 40)
+        s = voice.VoiceSettings(5, 10, False, 20, 3, -4, 5, 40, 15)
         self.assertEqual(voice.settings_from_config(self.cfg(**voice.config_fields(s))), s)
 
     def test_purposes(self):
@@ -190,3 +191,25 @@ class ConfigBridgeTest(unittest.TestCase):
         self.assertIsNone(voice.settings_for(self.cfg(voice_preset="off"), "share"))
         with self.assertRaises(ValueError):
             voice.settings_for(c, "other")
+
+
+class EqSaturationTest(unittest.TestCase):
+    def tone_gain(self, f, **kw):
+        t = np.arange(R * 2) / R
+        x = (0.1 * np.sin(2 * np.pi * f * t)).astype(np.float32)
+        y = voice.VoiceChain(dataclasses.replace(OFF, **kw)).process_clip(x)
+        return rms_db(y[R // 2:]) - rms_db(x[R // 2:])
+
+    def test_three_bands_move_their_own_region(self):
+        self.assertAlmostEqual(self.tone_gain(60, eq_low=6), 6, delta=1.5)
+        self.assertAlmostEqual(self.tone_gain(1000, eq_mid=-6), -6, delta=1.0)
+        self.assertAlmostEqual(self.tone_gain(10000, eq_high=6), 6, delta=1.5)
+        self.assertLess(abs(self.tone_gain(1000, eq_low=6, eq_high=6)), 1.0)  # mid left alone
+
+    def test_saturation_rounds_peaks_but_keeps_small_signals(self):
+        self.assertLess(abs(self.tone_gain(500, saturation=100)), 1.0)  # quiet tone: ~unchanged
+        t = np.arange(R) / R
+        loud = (0.8 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
+        y = voice.VoiceChain(dataclasses.replace(OFF, saturation=100)).process_clip(loud)
+        self.assertLess(float(np.max(np.abs(y))), 0.75)
+        self.assertGreater(float(np.max(np.abs(y))), 0.4)

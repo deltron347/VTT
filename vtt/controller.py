@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from . import autostart, config, history, models, paths, ptt, vmic, voice, wer
+from . import autostart, config, history, models, monitor, paths, ptt, vmic, voice, wer
 from .models import ModelMissing
 
 log = logging.getLogger(__name__)
@@ -47,7 +47,12 @@ def _shared_mic(device, chain_factory):
     return vmic.SharedMic(device, chain_factory)
 
 
+def _monitor(device, chain_factory):
+    return monitor.Monitor(device, chain_factory)
+
+
 class Controller(QObject):
+    monitor_changed = Signal(bool)
     state_changed = Signal(str)
     transcribed = Signal(str, float)
     message = Signal(str)
@@ -77,8 +82,10 @@ class Controller(QObject):
         self.voice_test_recorder_factory = _voice_test_recorder  # (device, on_level) -> 48 kHz Recorder
         self.shared_mic_factory = _shared_mic                    # (device, chain_factory) -> SharedMic
         self._shared = None
+        self.monitor_factory = _monitor
+        self._monitor = None  # never saved in the config: monitoring is off at every start
         self.file_recorder_factory = _file_recorder  # (device, path, on_level) -> FileRecorder
-        self.recordings_dir = paths.recordings_dir()
+        self._recordings_dir_override = None  # tests
         self.output = output
         self.sound_player = sound_player
         self._run = runner
@@ -195,6 +202,47 @@ class Controller(QObject):
                     "Noise cleanup is not installed: run scripts/install.sh"), None)
             return chain
         return make
+
+    @property
+    def recordings_dir(self) -> Path:
+        """The folder takes are saved in (from Settings, default /media/narration)."""
+        if self._recordings_dir_override is not None:
+            return self._recordings_dir_override
+        return Path(self.cfg.recordings_dir or paths.DEFAULT_RECORDINGS)
+
+    @recordings_dir.setter
+    def recordings_dir(self, value) -> None:
+        self._recordings_dir_override = Path(value)
+
+    def usable_recordings_dir(self):
+        """(folder, note). If the chosen folder cannot be written (drive not mounted, no
+        permission) the take goes to ~/Music/Narration instead and `note` says why."""
+        want = self.recordings_dir
+        if paths.writable_dir(want):
+            return want, ""
+        fb = paths.fallback_recordings_dir()
+        paths.writable_dir(fb)
+        return fb, f"{want} is not available (not mounted, or no permission), so this take was saved in {fb}"
+
+    @property
+    def monitoring(self) -> bool:
+        return self._monitor is not None
+
+    def set_monitor(self, on: bool) -> None:
+        """Hear your processed voice in the headphones (never recorded, off at every start)."""
+        if on and self._monitor is None:
+            mon = self.monitor_factory(self.cfg.input_device, self.voice_factory("share"))
+            try:
+                mon.start()
+            except Exception as e:
+                self._say(f"Monitor could not start: {e}")
+                self.monitor_changed.emit(False)
+                return
+            self._monitor = mon
+        elif not on and self._monitor is not None:
+            self._monitor.stop()
+            self._monitor = None
+        self.monitor_changed.emit(self.monitoring)
 
     def share_status(self) -> str:
         if not self.cfg.voice_share:
@@ -443,6 +491,11 @@ class Controller(QObject):
                 or (cfg.voice_share and voice.settings_from_config(cfg) != voice.settings_from_config(old))
                 or cfg.voice_preset != old.voice_preset):
             self.sync_shared_mic(restart=cfg.voice_share and old.voice_share)
+        if self._monitor is not None and (
+                cfg.input_device != old.input_device
+                or voice.settings_for(cfg, "share") != voice.settings_for(old, "share")):
+            self.set_monitor(False)
+            self.set_monitor(True)
         self.config_changed.emit()
 
     def load_model(self, name: Optional[str] = None) -> None:
@@ -556,6 +609,7 @@ class Controller(QObject):
         if self._shared is not None:
             self._shared.stop()
             self._shared = None
+        self.set_monitor(False)
         for w in (self.worker, self.output_worker):
             stop = getattr(w, "stop", None)
             if stop is not None:

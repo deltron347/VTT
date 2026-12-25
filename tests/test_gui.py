@@ -7,6 +7,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
+import numpy as np
+
 from vtt import audio
 from vtt.engine import Result
 
@@ -97,6 +99,8 @@ class MainWindowTest(unittest.TestCase):
         t.toggle.click()
         self.assertFalse(t.recording)
         self.assertTrue(t.last_path.exists() and t.last_path.parent == d)
+        self.assertEqual(t.list.count(), 1)
+        t.list.setCurrentRow(0)
         self.assertTrue(t.play.isEnabled())
 
     def test_record_tab_reports_unavailable_mic(self):
@@ -320,3 +324,90 @@ class VoiceTabTest(MainWindowTest):
         chain = rec.processor_factory(48000)
         self.assertFalse(chain.noise_cleanup_active)
         self.c._stop()
+
+
+class RecordingListTest(MainWindowTest):
+    def make_take(self, name, with_original=True):
+        d = Path(self.tmp.name) / "rec"
+        d.mkdir(exist_ok=True)
+        x = np.zeros(4800, np.float32)
+        audio.write_wav(d / name, x, 48000)
+        if with_original:
+            audio.write_wav(audio.original_path(d / name), x, 48000)
+        self.c.recordings_dir = d
+        return d / name
+
+    def test_list_shows_takes_not_originals_and_selecting_enables_buttons(self):
+        self.make_take("voice-a.wav")
+        t = self.w.record
+        t.reload_list()
+        self.assertEqual(t.list.count(), 1)
+        self.assertIn("24-bit 48 kHz", t.list.item(0).text())
+        self.assertFalse(t.delete.isEnabled())
+        t.list.setCurrentRow(0)
+        self.assertTrue(t.delete.isEnabled() and t.play_original.isEnabled())
+
+    def test_delete_goes_to_trash_with_its_original(self):
+        p = self.make_take("voice-a.wav")
+        t = self.w.record
+        trashed = []
+        t.trasher = lambda f: trashed.append(f.name) or True
+        t.reload_list()
+        t.list.setCurrentRow(0)
+        t.delete_selected()
+        self.assertEqual(trashed, ["voice-a.wav", "voice-a-original.wav"])
+
+    def test_play_reads_the_file(self):
+        self.make_take("voice-a.wav")
+        played = []
+        audio.play = lambda s, r: played.append((len(s), r))
+        t = self.w.record
+        t.reload_list()
+        t.list.setCurrentRow(0)
+        t.play_selected()
+        self.assertEqual(played, [(4800, 48000)])
+        t._playback_done()
+
+    def test_unwritable_folder_falls_back_and_says_so(self):
+        import vtt.paths as paths
+        self.c._recordings_dir_override = None
+        self.c.cfg = __import__("dataclasses").replace(self.c.cfg, recordings_dir="/proc/nope/narration")
+        fb = Path(self.tmp.name) / "fallback"
+        orig = paths.fallback_recordings_dir
+        paths.fallback_recordings_dir = lambda env=None: fb
+        try:
+            folder, note = self.c.usable_recordings_dir()
+        finally:
+            paths.fallback_recordings_dir = orig
+        self.assertEqual(folder, fb)
+        self.assertIn("not available", note)
+
+
+class MonitorTest(MainWindowTest):
+    def test_monitor_button_is_off_at_start_and_never_saved(self):
+        events = []
+
+        class Mon:
+            def __init__(self, device, factory): events.append(("make", factory is not None))
+            def start(self): events.append("start")
+            def stop(self): events.append("stop")
+        self.c.monitor_factory = Mon
+        t = self.w.record
+        self.assertFalse(t.monitor.isChecked())
+        t.monitor.click()
+        self.assertTrue(self.c.monitoring)
+        self.assertEqual(t.monitor.text(), "Monitor: ON")
+        self.assertEqual(self.w.voice.monitor.text(), "Monitor: ON")
+        self.assertFalse(hasattr(self.c.cfg, "monitor"))
+        t.monitor.click()
+        self.assertEqual(events, [("make", True), "start", "stop"])
+
+    def test_failed_monitor_stays_off_and_says_why(self):
+        class Bad:
+            def __init__(self, d, f): pass
+            def start(self): raise RuntimeError("no output")
+        self.c.monitor_factory = Bad
+        self.w.record.monitor.click()
+        self.assertFalse(self.c.monitoring)
+        self.assertFalse(self.w.record.monitor.isChecked())
+        self.assertIn("no output", self.c.last_message)

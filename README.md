@@ -33,7 +33,7 @@ Tray icon states: idle, recording (red), transcribing (busy), error. Left-click 
 
 ## Tabs
 
-- Voice: one set of simple controls that shapes your microphone everywhere: mic level, noise cleanup, noise gate, clarity, compression (a safety limiter is always on), with presets. Record 5 seconds once, then change the sliders and compare "Play original" against "Play with settings", with measured background-noise and voice levels. It can apply to recordings, to dictation, and optionally to other apps through a microphone called "VTT Microphone".
+- Voice: one set of simple controls that shapes your microphone everywhere: mic level, noise suppression, noise gate, 3-band EQ, compression, optional saturation (a safety limiter is always on), with presets. Record 5 seconds once, then change the sliders and compare "Play original" against "Play with settings", with measured background-noise and voice levels. It can apply to recordings, to dictation, and optionally to other apps through a microphone called "VTT Microphone".
 - Mic: choose the input device, live level meter with clipping and too-quiet hints, record 5 seconds and play back.
 - Record: keep a take as a WAV file (mono, the device's own rate, usually 48 kHz, so it sounds as good as the mic does). Start/Stop, then Play last or Open folder. Files go to `~/Music/VTT Recordings/voice-<date>_<time>.wav`. Uses the input chosen on the Mic tab.
 - Routing: auto-type or clipboard-only output, a test box, and status of ydotool, the socket, `/dev/uinput` and the input group with fix hints.
@@ -42,13 +42,14 @@ Tray icon states: idle, recording (red), transcribing (busy), error. Left-click 
 
 ## The Voice tab
 
-The chain runs in this order: mic level, rumble cut (75 Hz), noise cleanup (RNNoise), noise gate, clarity, compression with automatic make-up gain, and a brick-wall limiter at -1 dBFS. Noise cleanup comes before compression because compression would otherwise lift the noise along with the voice.
+The chain runs in this order: mic level, rumble cut (75 Hz), noise suppression (RNNoise), noise gate, 3-band EQ (120 Hz shelf, 1 kHz bell, 6 kHz shelf, each +/-12 dB), compression with automatic make-up gain, optional saturation, and a brick-wall limiter at -1 dBFS. Noise cleanup comes before compression because compression would otherwise lift the noise along with the voice.
 
 - VTT never changes the sound card's own gain; "Mic level" is software gain on top of it. "Set level for me" measures your test take and picks a level that aims at a healthy voice without clipping.
-- Recordings: the Record tab saves the cleaned take and, by default, an untouched `-original.wav` next to it.
+- Recordings: Start recording begins a take; Stop saves it automatically with no dialog. Takes are lossless 24-bit WAV at the sound card's own rate (48 kHz, what PipeWire runs at, so nothing is resampled), with the Voice settings applied, plus an untouched `-original.wav`. The folder defaults to `/media/narration` (create it once with `sudo mkdir -p /media/narration && sudo chown $USER: /media/narration`, or pick another with "Change folder…"). If it is missing or not writable the take goes to `~/Music/Narration` and VTT says so, so nothing is lost. The list at the bottom plays, deletes (to the Trash, with an ask before any permanent delete) and browses takes.
+- Monitor: a button on the Record and Voice tabs lets you hear your processed voice in the headphones. It is off every time VTT starts, never recorded, and plays only to the default output. Bluetooth headphones add about 0.2 s of delay that VTT cannot remove.
 - Dictation uses the chain without noise cleanup or gate by default, because speech recognition usually copes with background noise better than with the artefacts a heavy cleanup leaves. There is a checkbox to include it.
 - "VTT Microphone" (off by default): while VTT is running, other apps such as Bitwig or a call can pick it as their microphone and receive the cleaned voice. It is built from a virtual sink and source (`vtt_mic_feed` and `vtt_mic`) that VTT creates and removes itself; VTT never lists them as its own input. Use headphones so the speakers cannot feed back into the microphone.
-- Noise cleanup needs the RNNoise library, which `scripts/install.sh` installs (via `pip install --no-deps pyrnnoise`). Without it that control is disabled.
+- Noise suppression needs the RNNoise library, which `scripts/install.sh` installs (via `pip install --no-deps pyrnnoise`). Without it that control is disabled.
 
 ## Permissions explained
 
