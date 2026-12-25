@@ -1,4 +1,4 @@
-"""Main window: four tabs; closing hides to the tray."""
+"""Main window: five tabs; closing hides to the tray."""
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QMainWindow, QTabWidget
@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QMainWindow, QTabWidget
 from . import ICONS
 from .accuracy_tab import AccuracyTab
 from .mic_tab import MicTab
+from .record_tab import RecordTab
 from .routing_tab import RoutingTab
 from .settings_tab import SettingsTab
 
@@ -20,10 +21,12 @@ class MainWindow(QMainWindow):
         self.resize(760, 560)
         self.tabs = QTabWidget()
         self.mic = MicTab(controller)
+        self.record = RecordTab(controller)
         self.routing = RoutingTab(controller)
         self.accuracy = AccuracyTab(controller)
         self.settings = SettingsTab(controller)
         self.tabs.addTab(self.mic, "Mic")
+        self.tabs.addTab(self.record, "Record")
         self.tabs.addTab(self.routing, "Routing")
         self.tabs.addTab(self.accuracy, "Accuracy")
         self.tabs.addTab(self.settings, "Settings")
@@ -40,6 +43,7 @@ class MainWindow(QMainWindow):
 
     def shutdown(self) -> None:
         self.mic.shutdown()
+        self.record.shutdown()
 
     def show_raise(self) -> None:
         self.show()

@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from . import autostart, config, history, models, ptt, wer
+from . import autostart, config, history, models, paths, ptt, wer
 from .models import ModelMissing
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,11 @@ def portaudio_problem(importer=None) -> Optional[str]:
     except (OSError, ImportError):
         return PORTAUDIO_MISSING
     return None
+
+
+def _file_recorder(device, path, on_level):
+    from . import audio
+    return audio.FileRecorder(device=device, path=path, on_level=on_level)
 
 
 class Controller(QObject):
@@ -60,6 +65,8 @@ class Controller(QObject):
         self.engine = engine
         self.worker = worker
         self.recorder_factory = recorder_factory
+        self.file_recorder_factory = _file_recorder  # (device, path, on_level) -> FileRecorder
+        self.recordings_dir = paths.recordings_dir()
         self.output = output
         self.sound_player = sound_player
         self._run = runner

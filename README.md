@@ -34,6 +34,7 @@ Tray icon states: idle, recording (red), transcribing (busy), error. Left-click 
 ## Tabs
 
 - Mic: choose the input device, live level meter with clipping and too-quiet hints, record 5 seconds and play back.
+- Record: keep a take as a WAV file (mono, the device's own rate, usually 48 kHz, so it sounds as good as the mic does). Start/Stop, then Play last or Open folder. Files go to `~/Music/VTT Recordings/voice-<date>_<time>.wav`. Uses the input chosen on the Mic tab.
 - Routing: auto-type or clipboard-only output, a test box, and status of ydotool, the socket, `/dev/uinput` and the input group with fix hints.
 - Accuracy: read a reference sentence, get the word error rate per model, compare all downloaded models, keep a history, and use the best model.
 - Settings: push-to-talk key, model and download, language, autostart, sounds, maximum recording length.

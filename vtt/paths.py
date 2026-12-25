@@ -31,3 +31,8 @@ def autostart_dir(env: Mapping[str, str] = os.environ) -> Path:
 def ydotool_socket(env: Mapping[str, str] = os.environ) -> str:
     rt = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     return f"{rt}/vtt-ydotool.sock"  # own name: never shares the distro ydotoold's socket
+
+
+def recordings_dir(env: Mapping[str, str] = os.environ) -> Path:
+    """Where kept recordings go: ~/Music/VTT Recordings (easy to find, and importable in a DAW)."""
+    return _home(env) / "Music" / "VTT Recordings"

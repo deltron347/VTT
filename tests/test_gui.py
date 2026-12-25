@@ -61,11 +61,51 @@ class MainWindowTest(unittest.TestCase):
 
     def test_tabs_switch(self):
         names = [self.w.tabs.tabText(i) for i in range(self.w.tabs.count())]
-        self.assertEqual(names, ["Mic", "Routing", "Accuracy", "Settings"])
+        self.assertEqual(names, ["Mic", "Record", "Routing", "Accuracy", "Settings"])
         for i in range(self.w.tabs.count()):
             self.w.tabs.setCurrentIndex(i)
             APP.processEvents()
             self.assertIs(self.w.tabs.currentIndex(), i)
+
+    def test_record_tab_saves_wav_and_plays_back(self):
+        d = Path(self.tmp.name) / "recs"
+        self.c.recordings_dir = d
+
+        class FileRec:
+            samplerate = 48000
+
+            def __init__(self, device, path, on_level):
+                self.path = path
+
+            def start(self):
+                Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+
+            def stop(self):
+                import wave
+                with wave.open(str(self.path), "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(48000)
+                    w.writeframes(b"\x00\x10" * 4800)
+                return self.path, 0.1
+
+        self.c.file_recorder_factory = FileRec
+        t = self.w.record
+        t.toggle.click()
+        self.assertTrue(t.recording)
+        self.assertEqual(t.toggle.text(), "Stop recording")
+        t.toggle.click()
+        self.assertFalse(t.recording)
+        self.assertTrue(t.last_path.exists() and t.last_path.parent == d)
+        self.assertTrue(t.play.isEnabled())
+
+    def test_record_tab_reports_unavailable_mic(self):
+        def boom(device, path, on_level):
+            raise RuntimeError("no mic")
+        self.c.file_recorder_factory = boom
+        self.w.record.toggle.click()
+        self.assertFalse(self.w.record.recording)
+        self.assertIn("no mic", self.w.record.info.text())
 
     def test_close_hides(self):
         self.w.show()
