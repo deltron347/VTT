@@ -17,7 +17,7 @@ OUTPUT_MODES = ("auto-type", "clipboard")
 @dataclass
 class Config:
     ptt_key: str = "KEY_RIGHTCTRL"
-    model: str = "large-v3-turbo"
+    model: str = "small"
     language: str = "en"
     autostart: bool = True
     sounds: bool = True

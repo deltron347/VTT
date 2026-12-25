@@ -151,7 +151,7 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(self.states, ["recording", "transcribing", "idle"])
         self.assertEqual(self.sounds.played, ["start", "stop"])
         self.assertEqual(self.recorder.max_seconds, 300)
-        self.assertEqual(self.engine.calls, [(16000, "large-v3-turbo")])
+        self.assertEqual(self.engine.calls, [(16000, "small")])
 
     def test_cancel_never_calls_engine(self):
         self.c.on_ptt("start")
@@ -223,7 +223,7 @@ class ControllerTest(unittest.TestCase):
         self.c.compare(audio, ["tiny", "small"], rows.append, lambda: done.append(1))
         self.assertEqual([m for _, m in self.engine.calls], ["tiny", "small"])
         self.assertEqual([r.model for r in rows], ["tiny", "small"])
-        self.assertEqual(self.engine.loaded, ["large-v3-turbo"])
+        self.assertEqual(self.engine.loaded, ["small"])
         self.assertEqual(done, [1])
         self.assertEqual(self.states[-1], "idle")
 
