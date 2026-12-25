@@ -61,7 +61,7 @@ class MainWindowTest(unittest.TestCase):
 
     def test_tabs_switch(self):
         names = [self.w.tabs.tabText(i) for i in range(self.w.tabs.count())]
-        self.assertEqual(names, ["Mic", "Record", "Routing", "Accuracy", "Settings"])
+        self.assertEqual(names, ["Mic", "Voice", "Record", "Routing", "Accuracy", "Settings"])
         for i in range(self.w.tabs.count()):
             self.w.tabs.setCurrentIndex(i)
             APP.processEvents()
@@ -246,3 +246,77 @@ class MainWindowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VoiceTabTest(MainWindowTest):
+    def test_slider_saves_and_marks_custom(self):
+        t = self.w.voice
+        t.gain.slider.setValue(7)
+        self.assertEqual(self.c.cfg.voice_gain_db, 7)
+        self.assertEqual(self.c.cfg.voice_preset, "custom")
+        self.assertEqual(t.preset.currentData(), "custom")
+
+    def test_preset_sets_sliders_and_off_disables(self):
+        t = self.w.voice
+        t.preset.setCurrentIndex(t.preset.findData("noisy"))
+        t._preset_chosen(0)
+        self.assertEqual((self.c.cfg.voice_noise, self.c.cfg.voice_preset), (100, "noisy"))
+        self.assertEqual(t.noise.slider.value(), 100)
+        t.preset.setCurrentIndex(t.preset.findData("off"))
+        t._preset_chosen(0)
+        self.assertEqual(self.c.cfg.voice_preset, "off")
+        self.assertFalse(t.gain.slider.isEnabled())
+
+    def test_test_take_compare_and_auto_level(self):
+        import numpy as np
+        from tests.test_voice import speechlike
+        x = speechlike(5.0) * 0.1
+
+        class Rec:
+            max_seconds = None
+            def start(self): pass
+            def stop(self): return x
+        self.c.voice_test_recorder_factory = lambda d, cb: Rec()
+        t = self.w.voice
+        t.start_test()
+        t.stop_test()
+        self.assertTrue(t.play_processed.isEnabled())
+        self.assertIn("Original", t.stats.text())
+        t.auto_level()
+        self.assertGreater(self.c.cfg.voice_gain_db, 0)
+        played = []
+        audio.play = lambda s, r: played.append((len(s), r))
+        t._play(False)
+        t._play(True)
+        self.assertEqual(played, [(len(x), 48000)] * 2)
+
+    def test_save_both_wavs(self):
+        from tests.test_voice import speechlike
+        self.c.recordings_dir = Path(self.tmp.name) / "rec"
+        self.w.voice.raw = speechlike(1.0)
+        self.w.voice.save_clip()
+        names = sorted(p.name for p in self.c.recordings_dir.iterdir())
+        self.assertEqual(len(names), 2)
+        self.assertTrue(names[0].endswith("-original.wav") and names[1].endswith("-processed.wav"))
+
+    def test_share_toggle_starts_and_stops_shared_mic(self):
+        events = []
+
+        class Mic:
+            running = True
+            def __init__(self, device, factory): self.factory = factory
+            def start(self): events.append("start")
+            def stop(self): events.append("stop")
+        self.c.shared_mic_factory = Mic
+        self.w.voice.share.setChecked(True)
+        self.assertEqual(events, ["start"])
+        self.assertIn("VTT Microphone", self.c.share_status())
+        self.w.voice.share.setChecked(False)
+        self.assertEqual(events, ["start", "stop"])
+
+    def test_dictation_recorder_gets_chain_without_cleanup(self):
+        self.c._start()
+        rec = self.recorders[-1]
+        chain = rec.processor_factory(48000)
+        self.assertFalse(chain.noise_cleanup_active)
+        self.c._stop()

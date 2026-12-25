@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from . import autostart, config, history, models, paths, ptt, wer
+from . import autostart, config, history, models, paths, ptt, vmic, voice, wer
 from .models import ModelMissing
 
 log = logging.getLogger(__name__)
@@ -36,6 +36,15 @@ def portaudio_problem(importer=None) -> Optional[str]:
 def _file_recorder(device, path, on_level):
     from . import audio
     return audio.FileRecorder(device=device, path=path, on_level=on_level)
+
+
+def _voice_test_recorder(device, on_level):
+    from . import audio
+    return audio.Recorder(device=device, samplerate=audio.VOICE_RATE, on_level=on_level)
+
+
+def _shared_mic(device, chain_factory):
+    return vmic.SharedMic(device, chain_factory)
 
 
 class Controller(QObject):
@@ -65,6 +74,9 @@ class Controller(QObject):
         self.engine = engine
         self.worker = worker
         self.recorder_factory = recorder_factory
+        self.voice_test_recorder_factory = _voice_test_recorder  # (device, on_level) -> 48 kHz Recorder
+        self.shared_mic_factory = _shared_mic                    # (device, chain_factory) -> SharedMic
+        self._shared = None
         self.file_recorder_factory = _file_recorder  # (device, path, on_level) -> FileRecorder
         self.recordings_dir = paths.recordings_dir()
         self.output = output
@@ -162,6 +174,59 @@ class Controller(QObject):
             except Exception:
                 pass
 
+    # ---- voice chain ------------------------------------------------------
+    def voice_factory(self, purpose: str, cfg=None):
+        """A function (samplerate) -> VoiceChain for "record", "dictation" or "share", or None when
+        that use is switched off. A chain that cannot be built (a missing library) is reported once
+        and the audio is then simply left as it is."""
+        settings = voice.settings_for(cfg or self.cfg, purpose)
+        if settings is None:
+            return None
+
+        def make(rate: int):
+            try:
+                chain = voice.VoiceChain(settings, rate)
+            except Exception as e:
+                log.warning("voice chain unavailable: %s", e)
+                self._call.emit(lambda _r: self._say(f"Voice cleanup unavailable: {e}"), None)
+                return None
+            if settings.noise and not chain.noise_cleanup_active and purpose != "dictation":
+                self._call.emit(lambda _r: self._say(
+                    "Noise cleanup is not installed: run scripts/install.sh"), None)
+            return chain
+        return make
+
+    def share_status(self) -> str:
+        if not self.cfg.voice_share:
+            return ""
+        if self._shared is not None and self._shared.running:
+            return "On: other apps can pick \"VTT Microphone\" (only while VTT is running)."
+        return "Could not start: " + (self._share_error or "unknown")
+
+    _share_error = ""
+
+    def sync_shared_mic(self, restart: bool = False) -> None:
+        """Make the shared microphone match the settings (start, stop or rebuild it)."""
+        want = self.cfg.voice_share and self.voice_factory("share") is not None
+        if self._shared is not None and (not want or restart):
+            self._shared.stop()
+            self._shared = None
+        if want and self._shared is None:
+            mic = self.shared_mic_factory(self.cfg.input_device, self.voice_factory("share"))
+            try:
+                mic.start()
+            except Exception as e:
+                log.warning("shared microphone failed: %s", e)
+                self._share_error = str(e)
+                self._shared = None
+                self._say(f"VTT Microphone could not start: {e}")
+                return
+            self._shared = mic
+            self._share_error = ""
+
+    def attach_voice(self, rec, purpose: str) -> None:
+        rec.processor_factory = self.voice_factory(purpose)
+
     # ---- dictation ------------------------------------------------------
     @Slot(str)
     def on_ptt(self, action: str) -> None:
@@ -200,6 +265,7 @@ class Controller(QObject):
         try:
             rec = self.recorder_factory(self.cfg.input_device, self.on_level)
             rec.max_seconds = self.cfg.max_seconds
+            self.attach_voice(rec, "dictation")
             self.about_to_record.emit()
             # The 80 ms beep starts first and may still be playing when the stream opens, so
             # it can be recorded; it is a tone, not speech, and the VAD filter
@@ -373,6 +439,10 @@ class Controller(QObject):
                 self._say(f"Could not change autostart: {e}")
         if cfg.paused != old.paused:
             self.paused_changed.emit(cfg.paused)
+        if (cfg.voice_share != old.voice_share or cfg.input_device != old.input_device
+                or (cfg.voice_share and voice.settings_from_config(cfg) != voice.settings_from_config(old))
+                or cfg.voice_preset != old.voice_preset):
+            self.sync_shared_mic(restart=cfg.voice_share and old.voice_share)
         self.config_changed.emit()
 
     def load_model(self, name: Optional[str] = None) -> None:
@@ -483,6 +553,9 @@ class Controller(QObject):
             if self.hotkey.is_alive():
                 self.hotkey.join(timeout=1.0)
         self._take_audio()
+        if self._shared is not None:
+            self._shared.stop()
+            self._shared = None
         for w in (self.worker, self.output_worker):
             stop = getattr(w, "stop", None)
             if stop is not None:

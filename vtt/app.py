@@ -198,6 +198,8 @@ def main(argv=None) -> int:
         controller.message.emit(
             f"Model {controller.cfg.model} is not downloaded: open VTT > Settings")
 
+    if not args.smoke and controller.cfg.voice_share:
+        controller.sync_shared_mic()
     log.info("VTT started (model %s, key %s)", controller.cfg.model, controller.cfg.ptt_key)
     code = app.exec()
     window.allow_close = True

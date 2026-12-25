@@ -6,6 +6,9 @@ import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+VOICE_PRESETS = ("narration", "dictation", "noisy", "natural", "off", "custom")
+_RANGES = {"max_seconds": (5, 1800), "voice_gain_db": (-12, 24), "voice_noise": (0, 100),
+           "voice_gate": (0, 100), "voice_clarity": (0, 100), "voice_compress": (0, 100)}
 MODELS = ("tiny", "base", "small", "medium", "large-v3-turbo", "large-v3")
 OUTPUT_MODES = ("auto-type", "clipboard")
 
@@ -21,6 +24,20 @@ class Config:
     output_mode: str = "auto-type"  # or "clipboard"
     input_device: str = ""  # "" = default
     paused: bool = False
+    # Voice chain (see voice.py). The six numbers are the current slider positions; voice_preset
+    # names the preset they came from ("custom" once edited, "off" = no processing at all).
+    voice_preset: str = "narration"
+    voice_gain_db: int = 0
+    voice_noise: int = 70
+    voice_rumble: bool = True
+    voice_gate: int = 25
+    voice_clarity: int = 35
+    voice_compress: int = 45
+    voice_for_record: bool = True       # processed Record tab takes
+    voice_keep_original: bool = True    # ...and also keep the untouched take next to it
+    voice_for_dictation: bool = True    # processed dictation
+    voice_dictation_denoise: bool = False  # dictation: also use noise cleanup (can hurt accuracy)
+    voice_share: bool = False           # offer the processed mic to other apps as "VTT Microphone"
 
 
 def _valid(name: str, default, value) -> bool:
@@ -29,13 +46,16 @@ def _valid(name: str, default, value) -> bool:
     if isinstance(default, int):
         if isinstance(value, bool) or not isinstance(value, int):
             return False
-        return 5 <= value <= 1800 if name == "max_seconds" else True
+        lo, hi = _RANGES.get(name, (None, None))
+        return True if lo is None else lo <= value <= hi
     if not isinstance(value, str):
         return False
     if name == "model":
         return value in MODELS
     if name == "output_mode":
         return value in OUTPUT_MODES
+    if name == "voice_preset":
+        return value in VOICE_PRESETS
     return True
 
 

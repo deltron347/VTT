@@ -92,6 +92,9 @@ class RecordTab(QWidget):
         path = audio.new_recording_path(self.c.recordings_dir)
         try:
             rec = self.c.file_recorder_factory(self.c.cfg.input_device, path, self.c.on_level)
+            self.c.attach_voice(rec, "record")
+            if rec.processor_factory is not None and self.c.cfg.voice_keep_original:
+                rec.raw_path = audio.original_path(path)
             rec.start()
         except Exception as e:
             self.info.setText(f"Microphone unavailable: {e}")
@@ -115,7 +118,10 @@ class RecordTab(QWidget):
             return
         self.last_path = Path(path)
         self.play.setEnabled(secs > 0)
-        self.info.setText(f"Saved {secs:.1f} s at {rec.samplerate} Hz: {path}")
+        note = " (voice cleanup applied)" if rec.processor_factory is not None else ""
+        if getattr(rec, "raw_path", None):
+            note += f"; untouched copy: {Path(rec.raw_path).name}"
+        self.info.setText(f"Saved {secs:.1f} s at {rec.samplerate} Hz{note}: {path}")
 
     def play_last(self) -> None:
         if self.last_path is None:

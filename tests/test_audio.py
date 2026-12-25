@@ -384,3 +384,62 @@ class FileRecorderTest(unittest.TestCase):
             b = audio.new_recording_path(tmp)
             self.assertNotEqual(a, b)
             self.assertTrue(a.name.startswith("voice-") and a.suffix == ".wav")
+
+
+class HalveChain:
+    def process(self, block):
+        return block * 0.5
+
+
+class VoiceChainHookTest(unittest.TestCase):
+    def test_recorder_runs_chain_at_48k_and_reports_both_levels(self):
+        sd = FakeSD(native=48000)
+        rates, raw, proc = [], [], []
+        r = audio.Recorder(on_level=lambda a, b: proc.append(b), sd=sd)
+        r.processor_factory = lambda rate: (rates.append(rate), HalveChain())[1]
+        r.on_raw_level = lambda a, b: raw.append(b)
+        r.start()
+        self.assertEqual(rates, [48000])
+        self.assertEqual(sd.streams[0].kw["samplerate"], 48000)
+        sd.streams[0].kw["callback"](np.full((4800, 1), 0.5, np.float32), 4800, None, None)
+        out = r.stop()
+        self.assertEqual(len(out), 1600)  # 48 kHz resampled to the usual 16 kHz
+        self.assertAlmostEqual(float(np.median(out)), 0.25, places=2)
+        self.assertGreater(raw[0], proc[0] + 5)
+
+    def test_recorder_without_chain_still_opens_at_16k(self):
+        sd = FakeSD()
+        r = audio.Recorder(sd=sd)
+        r.start()
+        self.assertEqual(sd.streams[0].kw["samplerate"], 16000)
+
+    def test_broken_chain_falls_back_to_the_original_sound(self):
+        class Boom:
+            def process(self, block):
+                raise RuntimeError("x")
+        sd = FakeSD(native=48000)
+        r = audio.Recorder(sd=sd)
+        r.processor_factory = lambda rate: Boom()
+        r.start()
+        cb = sd.streams[0].kw["callback"]
+        cb(np.full((480, 1), 0.5, np.float32), 480, None, None)
+        cb(np.full((480, 1), 0.5, np.float32), 480, None, None)
+        out = r.stop()
+        self.assertAlmostEqual(float(np.median(out)), 0.5, places=2)
+
+    def test_file_recorder_saves_processed_and_original(self):
+        import tempfile
+        from pathlib import Path
+        sd = FakeSD(native=48000)
+        with tempfile.TemporaryDirectory() as tmp:
+            path, raw = Path(tmp) / "a.wav", Path(tmp) / "a-original.wav"
+            rec = audio.FileRecorder(path=path, sd=sd)
+            rec.raw_path = raw
+            rec.processor_factory = lambda rate: HalveChain()
+            rec.start()
+            sd.streams[0].kw["callback"](np.full((480, 1), 0.5, np.float32), 480, None, None)
+            rec.stop()
+            clean, _ = audio.read_wav(path)
+            orig, _ = audio.read_wav(raw)
+        self.assertAlmostEqual(float(clean[0]), 0.25, places=3)
+        self.assertAlmostEqual(float(orig[0]), 0.5, places=3)

@@ -79,3 +79,15 @@ class ConfigTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VoiceConfigTest(unittest.TestCase):
+    def test_ranges_and_preset_validated(self):
+        d = tempfile.mkdtemp()
+        p = Path(d) / "c.toml"
+        p.write_text('voice_gain_db = 99\nvoice_noise = 40\nvoice_preset = "bogus"\nvoice_share = true\n')
+        c = load(p)
+        self.assertEqual((c.voice_gain_db, c.voice_noise, c.voice_preset, c.voice_share),
+                         (0, 40, "narration", True))
+        save(c, p)
+        self.assertEqual(load(p), c)
